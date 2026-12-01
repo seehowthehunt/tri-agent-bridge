@@ -1,0 +1,169 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { createPolicyUiServer } from '../server/http-server.mjs';
+import { createProjectGate } from '../../../server/project-gate.mjs';
+
+function makeTempDir() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'tbpm-http-'));
+}
+
+function rawRequest({ port, method = 'GET', urlPath = '/', headers = {}, body = null }) {
+  return new Promise((resolve, reject) => {
+    const payload = body !== null ? Buffer.from(typeof body === 'string' ? body : JSON.stringify(body), 'utf8') : null;
+    const req = http.request(
+      {
+        host: '127.0.0.1',
+        port,
+        method,
+        path: urlPath,
+        headers: {
+          ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': payload.length } : {}),
+          ...headers,
+        },
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          let json = null;
+          try {
+            json = JSON.parse(text);
+          } catch {
+            // non-json response
+          }
+          resolve({ status: res.statusCode, headers: res.headers, text, json });
+        });
+      },
+    );
+    req.on('error', reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+test('HTTP Server: enforces launch token, HttpOnly cookie, DNS rebinding Host check, Origin/CSRF blocks, and full save/rollback flow', async () => {
+  const root = makeTempDir();
+  const projA = path.join(root, 'projA');
+  const projB = path.join(root, 'projB');
+  fs.mkdirSync(projA, { recursive: true });
+  fs.mkdirSync(projB, { recursive: true });
+
+  const policyFile = path.join(root, 'cfg', 'projects.json');
+  const app = createPolicyUiServer({
+    policyFile,
+    folderPicker: async () => ({ cancelled: false, path: projA }),
+  });
+  const info = await app.listen(0);
+
+  try {
+    // 1. Unauthenticated access -> 401
+    assert.equal((await rawRequest({ port: info.port, urlPath: '/api/policy' })).status, 401);
+    assert.equal((await rawRequest({ port: info.port, urlPath: '/' })).status, 401);
+
+    // 2. DNS rebinding bad Host header -> 403
+    const badHost = await rawRequest({
+      port: info.port,
+      urlPath: `/auth?token=${app.launchToken}`,
+      headers: { Host: 'evil.example.com' },
+    });
+    assert.equal(badHost.status, 403);
+
+    // 3. Valid /auth?token=... sets HttpOnly SameSite=Strict cookie & 302 redirects to /
+    const authRes = await rawRequest({ port: info.port, urlPath: `/auth?token=${app.launchToken}` });
+    assert.equal(authRes.status, 302);
+    assert.equal(authRes.headers.location, '/');
+    const setCookie = String(authRes.headers['set-cookie']?.[0] || '');
+    assert.match(setCookie, /HttpOnly/i);
+    assert.match(setCookie, /SameSite=Strict/i);
+    const cookieHeader = setCookie.split(';')[0];
+
+    // 4. Fetch session & CSRF token via cookie
+    const sessRes = await rawRequest({ port: info.port, urlPath: '/api/session', headers: { Cookie: cookieHeader } });
+    assert.equal(sessRes.status, 200);
+    const csrf = sessRes.json.csrfToken;
+    assert.ok(csrf);
+
+    // 5. Missing CSRF / Cross-Origin / Cross-Site -> 403
+    assert.equal(
+      (await rawRequest({ port: info.port, method: 'POST', urlPath: '/api/policy/inspect-dir', headers: { Cookie: cookieHeader }, body: { path: projA } })).status,
+      403,
+    );
+    assert.equal(
+      (await rawRequest({ port: info.port, method: 'POST', urlPath: '/api/policy/inspect-dir', headers: { Cookie: cookieHeader, 'X-CSRF-Token': csrf, Origin: 'https://evil.site' }, body: { path: projA } })).status,
+      403,
+    );
+    assert.equal(
+      (await rawRequest({ port: info.port, method: 'POST', urlPath: '/api/policy/inspect-dir', headers: { Cookie: cookieHeader, 'X-CSRF-Token': csrf, 'Sec-Fetch-Site': 'cross-site' }, body: { path: projA } })).status,
+      403,
+    );
+
+    // 6. Pick projA + Save initial policy
+    const pickA = await rawRequest({
+      port: info.port,
+      method: 'POST',
+      urlPath: '/api/policy/pick-dir',
+      headers: { Cookie: cookieHeader, 'X-CSRF-Token': csrf, Origin: info.origin },
+      body: { kind: 'project' },
+    });
+    assert.equal(pickA.status, 200);
+    const entryA = pickA.json.entry;
+
+    const save1 = await rawRequest({
+      port: info.port,
+      method: 'POST',
+      urlPath: '/api/policy/save',
+      headers: { Cookie: cookieHeader, 'X-CSRF-Token': csrf, Origin: info.origin },
+      body: {
+        expectedRevision: null,
+        policy: { version: 2, grants: [entryA], denies: [], communicationGroups: [] },
+      },
+    });
+    assert.equal(save1.status, 200);
+
+    // 7. Inspect projB + Save group [projA, projB] -> backup created & tri-agent-bridge allows A <-> B
+    const inspectB = await rawRequest({
+      port: info.port,
+      method: 'POST',
+      urlPath: '/api/policy/inspect-dir',
+      headers: { Cookie: cookieHeader, 'X-CSRF-Token': csrf, Origin: info.origin },
+      body: { path: projB, kind: 'project', standalone: false },
+    });
+    const entryB = inspectB.json.entry;
+
+    const save2 = await rawRequest({
+      port: info.port,
+      method: 'POST',
+      urlPath: '/api/policy/save',
+      headers: { Cookie: cookieHeader, 'X-CSRF-Token': csrf, Origin: info.origin },
+      body: {
+        expectedRevision: save1.json.revision,
+        policy: { version: 2, grants: [entryA, entryB], denies: [], communicationGroups: [[entryA.path, entryB.path]] },
+      },
+    });
+    assert.equal(save2.status, 200);
+    assert.ok(save2.json.backup);
+
+    const gate = createProjectGate({ TRI_BRIDGE_PROJECT_POLICY: policyFile });
+    assert.ok(gate.authorize({ direction: 'to_claude', senderCwd: projA, recipientCwd: projB }));
+
+    // 8. Rollback via API restores rev1 (projA only, no group)
+    const rollbackRes = await rawRequest({
+      port: info.port,
+      method: 'POST',
+      urlPath: `/api/backups/${save2.json.backup.id}/rollback`,
+      headers: { Cookie: cookieHeader, 'X-CSRF-Token': csrf, Origin: info.origin },
+      body: { expectedRevision: save2.json.revision },
+    });
+    assert.equal(rollbackRes.status, 200);
+    assert.equal(rollbackRes.json.policy.communicationGroups.length, 0);
+    assert.throws(() => gate.authorize({ direction: 'to_claude', senderCwd: projA, recipientCwd: projB }), /not authorized/i);
+  } finally {
+    await app.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

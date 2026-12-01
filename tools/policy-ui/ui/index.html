@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>三端跨项目互联管理 - Tri-Bridge Policy Manager</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="page">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">TB</div>
+        <div class="brand-copy">
+          <div class="brand-title">三端跨项目互联管理</div>
+          <div class="brand-sub">
+            <span>同项目自动互通 · 跨项目按组放行</span>
+            <span class="sep">·</span>
+            <span id="statusSummaryText">正在加载...</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="btnDiscard" class="btn btn-ghost hidden" type="button">撤销改动</button>
+        <button id="btnSave" class="btn btn-primary hidden" type="button">保存生效</button>
+        <button id="btnNewGroup" class="btn btn-primary" type="button">+ 新建互通组</button>
+        <button id="btnOpenSettings" class="btn btn-secondary" type="button">
+          设置与备份
+          <span id="settingsBadge" class="dot-badge hidden" aria-hidden="true"></span>
+        </button>
+      </div>
+    </header>
+
+    <main class="container">
+      <div id="v1Banner" class="notice notice-warn hidden">
+        <div>
+          <strong>检测到旧版 v1 策略文件：</strong>点击右侧升级为 v2 互通组格式，即可按组管理跨项目互联。
+        </div>
+        <button id="btnUpgradeV2" class="btn btn-primary btn-sm" type="button">升级为 v2 草稿</button>
+      </div>
+
+      <div id="missingFileBanner" class="notice notice-info hidden">
+        <div>
+          <strong>首次使用提示：</strong>尚未生成 <code>projects.json</code>。新建一个互通组（或在“设置与备份”里放行代码总目录）后点击“保存生效”即可自动创建。
+        </div>
+      </div>
+
+      <section class="groups-section" aria-label="跨项目互通组">
+        <div class="section-head">
+          <div>
+            <h2>跨项目互通组</h2>
+            <p class="muted">每个组里的文件夹视为一个互通项目组，Antigravity / Claude / Codex 可在组内跨项目发消息；不在同一组的不同项目默认隔离。</p>
+          </div>
+          <button id="btnRefreshMain" class="btn btn-ghost btn-sm" type="button">刷新</button>
+        </div>
+
+        <div id="groupsContainer" class="groups-grid"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- SECONDARY DRAWER: SETTINGS, MATRIX, 3-AI COMMAND & BACKUPS -->
+  <div id="drawerBackdrop" class="drawer-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="drawerTitle">
+    <div class="drawer-panel">
+      <div class="drawer-header">
+        <div>
+          <h3 id="drawerTitle">设置与备份</h3>
+          <div id="drawerPolicyPath" class="mono muted-xs"></div>
+        </div>
+        <button id="btnCloseDrawer" class="btn btn-ghost btn-sm" type="button">关闭</button>
+      </div>
+
+      <div class="drawer-tabs" id="drawerTabs">
+        <button class="drawer-tab active" data-dtab="workspace" type="button">工作区放行 & 黑名单</button>
+        <button class="drawer-tab" data-dtab="matrix" type="button">连通总览</button>
+        <button class="drawer-tab" data-dtab="ai" type="button">AI 一键弹窗改组用法</button>
+        <button class="drawer-tab" data-dtab="backups" type="button">备份与回滚</button>
+      </div>
+
+      <div class="drawer-body">
+        <div id="dtab-workspace" class="drawer-pane active">
+          <div class="subcard">
+            <h4>工作区目录放行（实现“同项目默认自动互联”）</h4>
+            <p class="muted-sm">添加您的代码总目录（如 <code>E:\AI_Coding</code>）为“总工作区”，其下所有子项目即可自动同项目互联，日常只需在主界面管理跨项目分组。</p>
+            <div class="inline-actions">
+              <button id="btnAddParentWorkspace" class="btn btn-primary btn-sm" type="button">+ 选择总工作区目录</button>
+              <button id="btnAddSingleProject" class="btn btn-secondary btn-sm" type="button">+ 选择单个项目放行</button>
+              <button id="btnAddDenyDir" class="btn btn-ghost-danger btn-sm" type="button">+ 添加禁止目录</button>
+            </div>
+            <div class="manual-row">
+              <select id="manualTarget" class="input input-sm">
+                <option value="parent">总工作区（含所有子项目）</option>
+                <option value="project">单个项目放行</option>
+                <option value="deny">禁止黑名单</option>
+              </select>
+              <input id="manualPathInput" class="input input-sm flex-1 mono" type="text" placeholder="或直接粘贴绝对路径..." />
+              <button id="btnAddManualPath" class="btn btn-secondary btn-sm" type="button">添加</button>
+            </div>
+          </div>
+
+          <div class="subcard">
+            <h4>已放行目录</h4>
+            <div id="grantsList" class="compact-list"></div>
+          </div>
+
+          <div class="subcard">
+            <h4>禁止黑名单（最高优先级拦截）</h4>
+            <div id="deniesList" class="compact-list"></div>
+          </div>
+        </div>
+
+        <div id="dtab-matrix" class="drawer-pane">
+          <div class="subcard">
+            <h4>项目互通关系总览</h4>
+            <p class="muted-sm">点击任意单元格查看两个目录之间的详细放行或拦截原因。</p>
+            <div id="matrixWrap" class="matrix-scroll"></div>
+            <div id="matrixDetail" class="detail-strip hidden"></div>
+          </div>
+        </div>
+
+        <div id="dtab-ai" class="drawer-pane">
+          <div class="subcard">
+            <h4>让 GPT / Claude / Antigravity 弹窗改组（零额外 MCP、零后台常驻）</h4>
+            <p class="muted-sm">三家 AI 在您的指挥下运行以下任意一行命令，屏幕中央会立刻弹出 Windows 授权确认框（<strong>无 --yes 跳过参数</strong>），您点 <strong>「允许并生效」</strong> 后自动备份并写入 <code>projects.json</code>。</p>
+            <div class="code-box-head">
+              <span>新建互通组（支持直接调 .exe 或 node bin/cli.mjs）</span>
+              <button id="btnCopyCliCmd" class="btn btn-secondary btn-xs" type="button">复制命令</button>
+            </div>
+            <pre id="cliSnippetPre" class="code-pre mono"></pre>
+          </div>
+        </div>
+
+        <div id="dtab-backups" class="drawer-pane">
+          <div class="subcard">
+            <div class="subcard-head">
+              <div>
+                <h4>历史备份与一键回滚</h4>
+                <p class="muted-sm">每次保存或弹窗批准前均自动存档，回滚前也会先备份当前状态。</p>
+              </div>
+              <button id="btnRefreshBackups" class="btn btn-ghost btn-xs" type="button">刷新</button>
+            </div>
+            <div id="backupsList" class="compact-list"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: PLAIN-LANGUAGE SAVE / ROLLBACK CONFIRM -->
+  <div id="modalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="modalTitle">确认保存变更</h3>
+        <button id="btnCloseModal" class="btn btn-ghost btn-sm" type="button">关闭</button>
+      </div>
+      <div id="modalBody" class="modal-body"></div>
+      <div id="modalFooter" class="modal-footer"></div>
+    </div>
+  </div>
+
+  <div id="toastStack" class="toast-stack" aria-live="polite"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

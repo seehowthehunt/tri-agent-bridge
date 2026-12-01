@@ -82,7 +82,9 @@ node scripts/install.mjs --doctor
 
 插件**只读取**这个文件，永远不会自己修改它。如果找不到这个文件，所有消息都会被拒绝。临时试用时可以设 `TRI_BRIDGE_ALLOW_OPEN=1` 跳过授权，但不建议长期使用。
 
-不知道第一次怎么写 `projects.json`？请看 [docs/projects-json.md](./docs/projects-json.md)（包含格式说明、最小示例和一行生成目录 `identity` 的命令）。
+想更轻松地创建或管理 `projects.json`？
+- **可视化跨项目互通管理工具（推荐）**：可在 **GitHub Releases** 下载附带的 `tri-bridge-policy-ui-win64.zip` 解压后双击 `TriBridgePolicyManager.exe`，或从源码目录 [`tools/policy-ui/`](./tools/policy-ui/README.zh-CN.md) 启动（与只读 MCP 主桥物理隔离；支持原生选目录建互通组、自动备份回滚，以及三端 AI 调用时强制弹出 Windows 确认框审批）。
+- **手动编写**：请看 [docs/projects-json.md](./docs/projects-json.md)（包含格式说明、最小示例和一行生成目录 `identity` 的命令）。
 
 ---
 

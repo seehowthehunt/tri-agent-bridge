@@ -12,6 +12,10 @@ work/
 dist/
 node_modules/
 
+# Optional policy-ui build artifacts (shipped via GitHub Releases, never committed to git)
+tools/policy-ui/TriBridgePolicyManager.exe
+tools/policy-ui/launcher/app.ico
+
 # OS files
 .DS_Store
 Thumbs.db

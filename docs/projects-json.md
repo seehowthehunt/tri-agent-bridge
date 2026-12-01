@@ -2,6 +2,8 @@
 
 `tri-agent-bridge` enforces strict project isolation using a **read-only** JSON policy file (`projects.json`, compatible with KeeVeeG 0.4.2 v2 schema). The bridge never writes or edits this file — you manage it yourself outside MCP.
 
+> **Tip — Visual Manager Available**: Instead of editing `projects.json` by hand, you can use the standalone **Tri-Bridge Policy Manager** in [`tools/policy-ui/`](../tools/policy-ui/README.md) (or download `tri-bridge-policy-ui-win64.zip` from GitHub Releases and double-click `TriBridgePolicyManager.exe`). It replaces the `projects.json` policy management role of Local Card Bridge across Antigravity, Codex, and Claude. *(Note: if you also use Codex → Claude `request_card` native session-launch cards, the separate `auto_start_cards` switch in Claude's Local Card Bridge Desktop extension remains independent of `projects.json`.)*
+
 ## File Location (Precedence Order)
 
 1. `TRI_BRIDGE_PROJECT_POLICY` environment variable

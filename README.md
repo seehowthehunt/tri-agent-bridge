@@ -82,7 +82,9 @@ How the rules work:
 
 The bridge **only reads** `projects.json` and never modifies it. If no policy file is found, all cross-session messages fail closed. For a quick local trial you can set `TRI_BRIDGE_ALLOW_OPEN=1`, though running with a real `projects.json` is strongly recommended.
 
-Need to create your first `projects.json`? See [docs/projects-json.md](./docs/projects-json.md) for the schema, examples, and a one-line directory binding helper.
+Need to create or manage `projects.json` visually?
+- **Visual Policy Manager (recommended)**: Download `tri-bridge-policy-ui-win64.zip` from **GitHub Releases** and double-click `TriBridgePolicyManager.exe`, or run from source in [`tools/policy-ui/`](./tools/policy-ui/README.md) (completely decoupled from the read-only MCP bridge; supports native folder picking, automatic backups/rollback, and mandatory native Windows confirmation popups when invoked by AI agents).
+- **Manual setup**: See [docs/projects-json.md](./docs/projects-json.md) for the schema, examples, and a one-line directory binding helper.
 
 ---
 

@@ -1,0 +1,5 @@
+# Compiled Windows launcher binary & generated icon (rebuilt via `npm run build:exe`)
+TriBridgePolicyManager.exe
+launcher/app.ico
+node_modules/
+*.tmp
