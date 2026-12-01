@@ -1,0 +1,18 @@
+# Logs & runtime artifacts
+*.log
+*.bak
+*.tmp
+*.lock
+
+# Local state & personal configs
+.tri-agent-bridge/
+.agent-bridge/
+configs/cc-switch/
+work/
+dist/
+node_modules/
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini

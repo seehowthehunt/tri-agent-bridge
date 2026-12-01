@@ -1,0 +1,6 @@
+{
+  "name": "tri-agent-bridge",
+  "displayName": "Tri-Agent Bridge",
+  "version": "1.0.0",
+  "description": "Zero-dependency, pure desktop-to-desktop 1-to-1 peer-to-peer MCP bridge connecting Antigravity Desktop, Codex Desktop/CLI, and Claude Desktop Code/CLI."
+}
