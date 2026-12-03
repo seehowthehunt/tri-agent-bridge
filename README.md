@@ -42,6 +42,11 @@ Highlights:
 
 ## Quick Start
 
+> **Already using an AI coding agent (Antigravity, Claude Code, or Codex)?** You don't have to run these commands manually — just paste this into your agent:
+> *"Clone `https://github.com/seehowthehunt/tri-agent-bridge`, run `node --test "tests/*.test.mjs"`, preview with `--dry-run`, and install it for my desktop apps using `node scripts/install.mjs --target all`."*
+
+Or run it yourself:
+
 ```powershell
 git clone https://github.com/seehowthehunt/tri-agent-bridge.git
 cd tri-agent-bridge

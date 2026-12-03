@@ -1,12 +1,181 @@
 // Tri-Bridge Policy Manager — CC Switch Minimalist Neutral UI Controller.
 // Zero external dependencies, strict CSP compliant (no inline event handlers).
 
-const VIEW_META = {
-  groups: { title: '跨项目互通组', sub: '同项目默认互通 · 跨项目按组放行' },
-  matrix: { title: '连通总览', sub: '实时推演任意两个目录的通信权限' },
-  workspace: { title: '工作区与黑名单', sub: '放行总工作区目录或管理最高优先级禁止列表' },
-  cli: { title: 'AI 弹窗命令', sub: '三端 AI 无需额外 MCP，一行命令触发原生确认弹窗' },
-  backups: { title: '备份与回滚', sub: '每次写入自动存档，随时预览差异并一键回滚' },
+const I18N = {
+  zh: {
+    docTitle: 'Tri-Bridge Policy · 跨项目互联管理',
+    views: {
+      groups: { title: '跨项目互通组', sub: '同项目默认互通 · 跨项目按组放行' },
+      matrix: { title: '连通总览', sub: '实时推演任意两个目录的通信权限' },
+      workspace: { title: '工作区与黑名单', sub: '放行总工作区目录或管理最高优先级禁止列表' },
+      cli: { title: 'AI 弹窗命令', sub: '三端 AI 无需额外 MCP，一行命令触发原生确认弹窗' },
+      backups: { title: '备份与回滚', sub: '每次写入自动存档，随时预览差异并一键回滚' },
+    },
+    navSecCross: '跨项目互联',
+    navSecSys: '目录与系统',
+    themeDark: '深色',
+    themeLight: '浅色',
+    dirtyPill: '有未保存更改',
+    discard: '撤销',
+    save: '保存生效',
+    newGroup: '新建互通组',
+    searchGroupsPh: '搜索互通组内的项目名称或目录路径...',
+    pairCheckTitle: '快速检测：任意两项目之间能否互通',
+    connSearchPh: '筛选项目...',
+    wsBoxTitle: '目录放行与禁止黑名单',
+    wsBoxSub: '将代码总目录（如 E:\\AI_Coding）设为「总工作区」，其下所有子项目即可默认同项目自动互联。',
+    addParent: '+ 选择总工作区',
+    addProject: '+ 选择单项目放行',
+    addDeny: '+ 添加禁止目录',
+    manualPh: '或粘贴绝对路径，如 E:\\Projects\\Demo',
+    addDraft: '加入草稿',
+    grantsHeading: '已放行目录 (grants)',
+    deniesHeading: '禁止黑名单 (denies · 最高优先级拦截)',
+    cliBoxTitle: '三端 AI 原生弹窗改组（零额外 MCP、零后台常驻）',
+    cliBoxSub: 'GPT（Codex）、Claude、Antigravity 在您的指挥下运行以下任意一行命令，屏幕正中会立刻弹出 Windows 授权确认框（拒绝 --yes / --force，默认焦点在「拒绝」），仅在您亲手点击「允许并生效」后才自动备份并原子写入 projects.json。',
+    cliTermTitle: 'CLI 调用示例（Windows PowerShell / CMD）',
+    copyAll: '复制全部命令',
+    policyPathTitle: '当前策略文件路径',
+    backupBoxTitle: '自动备份快照与一键回滚',
+    backupBoxSub: '每次保存或弹窗批准前都会自动存档至 backups/；回滚前同样会先备份当前状态。',
+    refreshList: '刷新列表',
+    close: '关闭',
+    cancel: '取消',
+    kpiGroupsTitle: '跨项目互通组',
+    kpiGroupsSub: '组内不同目录可三端互发',
+    kpiPairsTitle: '生效互通对',
+    kpiPairsSub: '当前可跨项目通信的项目对',
+    kpiHealthTitle: '目录绑定状态',
+    kpiHealthOk: (n) => `全部 ${n} 项正常`,
+    kpiHealthWarn: (n) => `${n} 项漂移/缺失（点此查看处理）`,
+    healthy: '健康',
+    goFix: '去处理',
+    groupName: (n) => `互通组 #${n}`,
+    needMore: (n) => `再加 ${n} 个目录`,
+    dirsConnected: (n) => `${n} 目录互通`,
+    hasIssue: '有异常目录',
+    deleteGroup: '删除组',
+    fix: '修复',
+    remove: '移出',
+    pickAddFolder: '+ 选择文件夹加入',
+    quickAddExisting: '或从已有目录快速加入...',
+    emptyGroupsTitle: '尚未建立跨项目互通组',
+    emptyGroupsBody: '同一个项目目录内默认自动互通；当需要让 2 个或多个不同文件夹的项目互相发消息时，新建一个组把它们放进去即可。',
+    emptyGroupsBtn: '+ 新建第一个互通组',
+    noMatchTitle: '没有匹配的互通组或目录',
+    noMatchBody: (n) => `换一个关键词试试，或清空搜索框查看全部 ${n} 个互通组。`,
+    connAllow: (l) => `可互通 · ${l}`,
+    connBlock: (l) => `不可互通 · ${l}`,
+    connHealthyPill: '目录正常 · 同项目默认互通',
+    connPeersTitle: (n) => `可跨项目互通的目录 (${n})`,
+    connNoPeers: '当前未与任何其他目录跨项目互通（完全隔离，仅限同项目内三端协作）。',
+    connSameRepoTitle: '同 Git 仓库（Worktree 自动同项目互通）',
+    connSameRepoBadge: '同仓库',
+    rebindOneClick: '一键重绑',
+    removeOldEntry: '移除旧条目',
+    parentTag: '总工作区',
+    projectTag: '单项目',
+    okTag: '正常',
+    driftedTag: '身份漂移',
+    deniedTag: '已禁止',
+    rebindBtn: '重绑',
+    delBtn: '移除',
+    unblockBtn: '解除',
+    previewRollback: '预览并回滚',
+    saveModalTitle: '确认保存跨项目互联配置',
+    saveConfirm: '确认保存并生效',
+    rollbackModalTitle: '确认回滚到历史备份',
+    rollbackConfirm: '确认回滚',
+    jsonDiffSummary: '展开查看底层 JSON 差异（可选）',
+    backupNotice: '保存前将自动备份旧版 projects.json 到 backups/，再执行原子写入。',
+  },
+  en: {
+    docTitle: 'Tri-Bridge Policy · Cross-Project Manager',
+    views: {
+      groups: { title: 'Communication Groups', sub: 'Same-project auto-allowed · Cross-project by group' },
+      matrix: { title: 'Connectivity', sub: 'Inspect live reachability between any two directories' },
+      workspace: { title: 'Workspaces & Denies', sub: 'Authorize parent workspaces or block directories' },
+      cli: { title: 'AI Popup CLI', sub: '1-line command with mandatory native Windows confirmation' },
+      backups: { title: 'Backups & Rollback', sub: 'Automatic snapshot before every write with 1-click rollback' },
+    },
+    navSecCross: 'Cross-Project',
+    navSecSys: 'Directories & System',
+    themeDark: 'Dark',
+    themeLight: 'Light',
+    dirtyPill: 'Unsaved changes',
+    discard: 'Discard',
+    save: 'Save & Apply',
+    newGroup: 'New Group',
+    searchGroupsPh: 'Search groups, project names, or paths...',
+    pairCheckTitle: 'Quick Check: Can two projects message each other?',
+    connSearchPh: 'Filter projects...',
+    wsBoxTitle: 'Authorized Directories & Deny List',
+    wsBoxSub: 'Add a parent workspace (e.g. E:\\AI_Coding) so all projects inside can communicate same-project automatically.',
+    addParent: '+ Add Parent Workspace',
+    addProject: '+ Add Single Project',
+    addDeny: '+ Add Denied Directory',
+    manualPh: 'Or paste an absolute path, e.g. E:\\Projects\\Demo',
+    addDraft: 'Add to Draft',
+    grantsHeading: 'Authorized Directories (grants)',
+    deniesHeading: 'Deny List (denies · highest priority)',
+    cliBoxTitle: 'AI Native Confirmation Popup CLI (Zero Extra MCP, Zero Tray)',
+    cliBoxSub: 'Antigravity, Claude, and Codex can run a 1-line command to request a group update. A TopMost Windows dialog always appears (no --yes/--force bypass; Reject focused by default) and writes projects.json only after you click Allow.',
+    cliTermTitle: 'CLI Examples (Windows PowerShell / CMD)',
+    copyAll: 'Copy Commands',
+    policyPathTitle: 'Active Policy File Path',
+    backupBoxTitle: 'Automatic Backups & 1-Click Rollback',
+    backupBoxSub: 'Every save or popup approval automatically snapshots projects.json under backups/.',
+    refreshList: 'Refresh',
+    close: 'Close',
+    cancel: 'Cancel',
+    kpiGroupsTitle: 'Groups',
+    kpiGroupsSub: 'Cross-project collaboration groups',
+    kpiPairsTitle: 'Active Pairs',
+    kpiPairsSub: 'Reachable cross-project pairs',
+    kpiHealthTitle: 'Directory Bindings',
+    kpiHealthOk: (n) => `All ${n} entries healthy`,
+    kpiHealthWarn: (n) => `${n} drifted/missing (click to fix)`,
+    healthy: 'Healthy',
+    goFix: 'Inspect',
+    groupName: (n) => `Group #${n}`,
+    needMore: (n) => `Add ${n} more folder(s)`,
+    dirsConnected: (n) => `${n} linked`,
+    hasIssue: 'Needs attention',
+    deleteGroup: 'Delete',
+    fix: 'Fix',
+    remove: 'Remove',
+    pickAddFolder: '+ Add Folder',
+    quickAddExisting: 'Or add an existing authorized project...',
+    emptyGroupsTitle: 'No cross-project groups yet',
+    emptyGroupsBody: 'Sessions inside the same project can already talk automatically. Create a group to let 2 or more different folders message across projects.',
+    emptyGroupsBtn: '+ Create First Group',
+    noMatchTitle: 'No matching groups or folders',
+    noMatchBody: (n) => `Try another keyword or clear search to see all ${n} groups.`,
+    connAllow: (l) => `Allowed · ${l}`,
+    connBlock: (l) => `Blocked · ${l}`,
+    connHealthyPill: 'Healthy · Same-project allowed',
+    connPeersTitle: (n) => `Reachable Cross-Project Peers (${n})`,
+    connNoPeers: 'Isolated from other projects (same-project messaging only).',
+    connSameRepoTitle: 'Same Git Repository (Worktrees share same-project scope)',
+    connSameRepoBadge: 'Same Repo',
+    rebindOneClick: 'Rebind Identity',
+    removeOldEntry: 'Remove Stale Entry',
+    parentTag: 'Workspace',
+    projectTag: 'Project',
+    okTag: 'Healthy',
+    driftedTag: 'Drifted',
+    deniedTag: 'Denied',
+    rebindBtn: 'Rebind',
+    delBtn: 'Remove',
+    unblockBtn: 'Unblock',
+    previewRollback: 'Preview & Rollback',
+    saveModalTitle: 'Confirm Policy Changes',
+    saveConfirm: 'Save & Apply',
+    rollbackModalTitle: 'Confirm Backup Rollback',
+    rollbackConfirm: 'Rollback Now',
+    jsonDiffSummary: 'Show raw JSON diff (optional)',
+    backupNotice: 'Previous projects.json will be backed up to backups/ before atomic replacement.',
+  },
 };
 
 const state = {
@@ -24,7 +193,10 @@ const state = {
   connQuery: '',
   selectedConnKey: null,
   dark: localStorage.getItem('tbpm_theme') === 'dark',
+  lang: localStorage.getItem('tbpm_lang') || (navigator.language?.toLowerCase().startsWith('zh') ? 'zh' : 'en'),
 };
+
+const t = () => I18N[state.lang] || I18N.zh;
 
 const $ = (id) => document.getElementById(id);
 
@@ -74,7 +246,51 @@ function applyTheme(isDark) {
   }
   $('themeIconSun').classList.toggle('hidden', !state.dark);
   $('themeIconMoon').classList.toggle('hidden', state.dark);
-  $('themeLabel').textContent = state.dark ? '浅色' : '深色';
+  $('themeLabel').textContent = state.dark ? t().themeLight : t().themeDark;
+}
+
+function applyLanguage(lang) {
+  state.lang = lang === 'en' ? 'en' : 'zh';
+  localStorage.setItem('tbpm_lang', state.lang);
+  document.documentElement.lang = state.lang === 'en' ? 'en' : 'zh-CN';
+  const L = t();
+  document.title = L.docTitle;
+  $('langLabel').textContent = state.lang === 'zh' ? 'EN' : '中文';
+  $('themeLabel').textContent = state.dark ? L.themeLight : L.themeDark;
+  $('navSecCross').textContent = L.navSecCross;
+  $('navSecSys').textContent = L.navSecSys;
+  $('navTextGroups').textContent = L.views.groups.title;
+  $('navTextMatrix').textContent = L.views.matrix.title;
+  $('navTextWorkspace').textContent = L.views.workspace.title;
+  $('navTextCli').textContent = L.views.cli.title;
+  $('navTextBackups').textContent = L.views.backups.title;
+  $('dirtyPill').textContent = L.dirtyPill;
+  $('btnDiscard').textContent = L.discard;
+  $('btnSave').textContent = L.save;
+  $('btnHeaderNewGroup').querySelector('span').textContent = L.newGroup;
+  $('groupSearchInput').placeholder = L.searchGroupsPh;
+  $('pairCheckTitle').textContent = L.pairCheckTitle;
+  $('connSearchInput').placeholder = L.connSearchPh;
+  $('wsBoxTitle').textContent = L.wsBoxTitle;
+  $('wsBoxSub').textContent = L.wsBoxSub;
+  $('btnAddParentWorkspace').textContent = L.addParent;
+  $('btnAddSingleProject').textContent = L.addProject;
+  $('btnAddDenyDir').textContent = L.addDeny;
+  $('manualPathInput').placeholder = L.manualPh;
+  $('btnAddManualPath').textContent = L.addDraft;
+  $('grantsHeading').textContent = L.grantsHeading;
+  $('deniesHeading').textContent = L.deniesHeading;
+  $('cliBoxTitle').textContent = L.cliBoxTitle;
+  $('cliBoxSub').textContent = L.cliBoxSub;
+  $('cliTermTitle').textContent = L.cliTermTitle;
+  $('btnCopyCliCmd').textContent = L.copyAll;
+  $('policyPathTitle').textContent = L.policyPathTitle;
+  $('backupBoxTitle').textContent = L.backupBoxTitle;
+  $('backupBoxSub').textContent = L.backupBoxSub;
+  $('btnRefreshBackups').textContent = L.refreshList;
+  $('btnCloseModal').textContent = L.close;
+  switchView(state.activeView);
+  if (state.draftPolicy) renderAll();
 }
 
 async function api(url, { method = 'GET', body = null } = {}) {
@@ -141,7 +357,7 @@ async function loadAll({ preserveDraft = false } = {}) {
 
 function switchView(view) {
   state.activeView = view;
-  const meta = VIEW_META[view] || VIEW_META.groups;
+  const meta = t().views[view] || t().views.groups;
   $('pageTitle').textContent = meta.title;
   $('pageSub').textContent = meta.sub;
   $('btnHeaderNewGroup').classList.toggle('hidden', view !== 'groups');
@@ -184,29 +400,30 @@ function renderGroupsView() {
   };
   const issues = summary.driftedGrants + summary.missingGrants;
 
+  const L = t();
   $('summaryStrip').innerHTML = `
     <div class="cc-card ${summary.groupCount > 0 ? 'online' : ''}">
       <div class="cc-card-meta">
-        <div class="cc-card-title">跨项目互通组</div>
-        <div class="cc-card-sub">组内不同目录可三端互发</div>
+        <div class="cc-card-title">${L.kpiGroupsTitle}</div>
+        <div class="cc-card-sub">${L.kpiGroupsSub}</div>
       </div>
       <div class="cc-kpi-num">${summary.groupCount}</div>
     </div>
     <div class="cc-card">
       <div class="cc-card-meta">
-        <div class="cc-card-title">生效互通对</div>
-        <div class="cc-card-sub">当前可跨项目通信的项目对</div>
+        <div class="cc-card-title">${L.kpiPairsTitle}</div>
+        <div class="cc-card-sub">${L.kpiPairsSub}</div>
       </div>
       <div class="cc-kpi-num">${summary.activeCrossProjectPairs}</div>
     </div>
-    <div id="kpiHealthCard" class="cc-card cc-card-clickable" title="点击前往「工作区与黑名单」查看或修复">
+    <div id="kpiHealthCard" class="cc-card cc-card-clickable">
       <div class="cc-card-meta">
-        <div class="cc-card-title">目录绑定状态</div>
-        <div class="cc-card-sub">${issues === 0 ? `全部 ${summary.healthyGrants} 项正常` : `${issues} 项漂移/缺失（点此查看处理）`}</div>
+        <div class="cc-card-title">${L.kpiHealthTitle}</div>
+        <div class="cc-card-sub">${issues === 0 ? L.kpiHealthOk(summary.healthyGrants) : L.kpiHealthWarn(issues)}</div>
       </div>
       <span class="cc-pill ${issues === 0 ? 'online' : 'amber'}">
         <span class="status-dot ${issues === 0 ? 'online' : 'connecting'}"></span>
-        ${issues === 0 ? '健康' : '去处理'}
+        ${issues === 0 ? L.healthy : L.goFix}
       </span>
     </div>
   `;
@@ -214,7 +431,7 @@ function renderGroupsView() {
 
   const container = $('groupsContainer');
   if (state.draftPolicy?.version !== 2) {
-    container.innerHTML = `<div class="cc-empty"><h3>当前为旧版 v1 策略</h3><p>点击上方「升级为 v2 草稿」即可按组管理跨项目互联。</p></div>`;
+    container.innerHTML = `<div class="cc-empty"><h3>v1 Policy</h3><p>Upgrade to v2 draft above to manage communication groups.</p></div>`;
     return;
   }
 
@@ -223,7 +440,7 @@ function renderGroupsView() {
   const filtered = allGroups.filter((g) => {
     if (!q) return true;
     return (
-      `互通组 #${g.index + 1}`.toLowerCase().includes(q) ||
+      L.groupName(g.index + 1).toLowerCase().includes(q) ||
       g.members.some((m) => m.displayName.toLowerCase().includes(q) || m.path.toLowerCase().includes(q))
     );
   });
@@ -231,9 +448,9 @@ function renderGroupsView() {
   if (allGroups.length === 0) {
     container.innerHTML = `
       <div class="cc-empty">
-        <h3>尚未建立跨项目互通组</h3>
-        <p>同一个项目目录内默认自动互通；当需要让 2 个或多个不同文件夹的项目互相发消息时，新建一个组把它们放进去即可。</p>
-        <button id="btnEmptyCreate" class="cc-btn primary" type="button">+ 新建第一个互通组</button>
+        <h3>${L.emptyGroupsTitle}</h3>
+        <p>${L.emptyGroupsBody}</p>
+        <button id="btnEmptyCreate" class="cc-btn primary" type="button">${L.emptyGroupsBtn}</button>
       </div>
     `;
     $('btnEmptyCreate').addEventListener('click', createNewGroup);
@@ -241,7 +458,7 @@ function renderGroupsView() {
   }
 
   if (filtered.length === 0) {
-    container.innerHTML = `<div class="cc-empty"><h3>没有匹配的互通组或目录</h3><p>换一个关键词试试，或清空搜索框查看全部 ${allGroups.length} 个互通组。</p></div>`;
+    container.innerHTML = `<div class="cc-empty"><h3>${L.noMatchTitle}</h3><p>${L.noMatchBody(allGroups.length)}</p></div>`;
     return;
   }
 
@@ -254,18 +471,18 @@ function renderGroupsView() {
 
     const pillHtml =
       group.members.length < 2
-        ? `<span class="cc-pill">再加 ${2 - group.members.length} 个目录</span>`
+        ? `<span class="cc-pill">${L.needMore(2 - group.members.length)}</span>`
         : group.warnings.length === 0
-          ? `<span class="cc-pill online"><span class="status-dot online"></span>${group.healthyCount} 目录互通</span>`
-          : `<span class="cc-pill amber"><span class="status-dot connecting"></span>有异常目录</span>`;
+          ? `<span class="cc-pill online"><span class="status-dot online"></span>${L.dirsConnected(group.healthyCount)}</span>`
+          : `<span class="cc-pill amber"><span class="status-dot connecting"></span>${L.hasIssue}</span>`;
 
     card.innerHTML = `
       <div class="cc-group-head">
         <div class="cc-group-title-row">
-          <span class="cc-card-title" style="font-size:13.5px">互通组 #${group.index + 1}</span>
+          <span class="cc-card-title" style="font-size:13.5px">${L.groupName(group.index + 1)}</span>
           ${pillHtml}
         </div>
-        <button class="cc-btn sm danger" data-act="delete-group" type="button">删除组</button>
+        <button class="cc-btn sm danger" data-act="delete-group" type="button">${L.deleteGroup}</button>
       </div>
       <div class="cc-folder-list"></div>
       <div class="cc-group-footer"></div>
@@ -306,14 +523,14 @@ function renderGroupsView() {
           const btnFix = document.createElement('button');
           btnFix.className = 'cc-btn sm';
           btnFix.type = 'button';
-          btnFix.textContent = '修复';
+          btnFix.textContent = L.fix;
           btnFix.addEventListener('click', () => fixMemberGrant(m.path));
           acts.appendChild(btnFix);
         }
         const btnOut = document.createElement('button');
         btnOut.className = 'cc-btn sm';
         btnOut.type = 'button';
-        btnOut.textContent = '移出';
+        btnOut.textContent = L.remove;
         btnOut.addEventListener('click', () => {
           state.draftPolicy.communicationGroups[group.index].splice(mIdx, 1);
           syncDraftInspection();
@@ -327,7 +544,7 @@ function renderGroupsView() {
     const btnPick = document.createElement('button');
     btnPick.className = 'cc-btn sm primary';
     btnPick.type = 'button';
-    btnPick.textContent = '+ 选择文件夹加入';
+    btnPick.textContent = L.pickAddFolder;
     btnPick.addEventListener('click', () => pickFolderIntoGroup(group.index));
     footer.appendChild(btnPick);
 
@@ -337,7 +554,7 @@ function renderGroupsView() {
       sel.className = 'cc-input flex-1';
       sel.style.height = '26px';
       sel.innerHTML =
-        `<option value="">或从已有目录快速加入...</option>` +
+        `<option value="">${L.quickAddExisting}</option>` +
         choices.map((g) => `<option value="${escapeHtml(g.path)}">${escapeHtml(baseName(g.path))} — ${escapeHtml(g.path)}</option>`).join('');
       sel.addEventListener('change', () => {
         if (!sel.value) return;
@@ -441,14 +658,15 @@ function renderMatrixView() {
     else if (cell.allowed) peers.push({ node: matrix.nodes[j], cell });
   });
 
+  const L = t();
   const isHealthy = selNode.state === 'healthy';
   const statusPill = isHealthy
-    ? '<span class="cc-pill online"><span class="status-dot online"></span>目录正常 · 同项目默认互通</span>'
+    ? `<span class="cc-pill online"><span class="status-dot online"></span>${L.connHealthyPill}</span>`
     : `<span class="cc-pill ${selNode.state === 'drifted' ? 'amber' : 'danger'}">${escapeHtml(selNode.stateReason)}</span>`;
 
   const peersHtml =
     peers.length === 0
-      ? '<div class="cc-card-sub">当前未与任何其他目录跨项目互通（完全隔离，仅限同项目内三端协作）。</div>'
+      ? `<div class="cc-card-sub">${L.connNoPeers}</div>`
       : `<div class="cc-stack">${peers
           .map(
             ({ node, cell }) => `
@@ -467,7 +685,7 @@ function renderMatrixView() {
 
   const sameRepoHtml = sameRepoPeers.length
     ? `<div>
-        <div class="cc-conn-section-title">同 Git 仓库（Worktree 自动同项目互通）</div>
+        <div class="cc-conn-section-title">${L.connSameRepoTitle}</div>
         <div class="cc-stack">${sameRepoPeers
           .map(
             ({ node }) => `
@@ -476,7 +694,7 @@ function renderMatrixView() {
                 <div class="cc-card-title">${escapeHtml(node.displayName)}</div>
                 <div class="cc-card-sub mono">${escapeHtml(node.path)}</div>
               </div>
-              <span class="cc-pill">同仓库</span>
+              <span class="cc-pill">${L.connSameRepoBadge}</span>
             </div>`,
           )
           .join('')}</div>
@@ -495,7 +713,7 @@ function renderMatrixView() {
       <div id="connDetailActions" style="display:flex;gap:6px;flex-shrink:0"></div>
     </div>
     <div>
-      <div class="cc-conn-section-title">可跨项目互通的目录 (${peers.length})</div>
+      <div class="cc-conn-section-title">${L.connPeersTitle(peers.length)}</div>
       ${peersHtml}
     </div>
     ${sameRepoHtml}
@@ -507,7 +725,7 @@ function renderMatrixView() {
       const btnRebind = document.createElement('button');
       btnRebind.className = 'cc-btn sm primary';
       btnRebind.type = 'button';
-      btnRebind.textContent = '一键重绑';
+      btnRebind.textContent = L.rebindOneClick;
       btnRebind.addEventListener('click', () => fixMemberGrant(selNode.path, selNode.kind));
       acts.appendChild(btnRebind);
     }
@@ -515,7 +733,7 @@ function renderMatrixView() {
       const btnRemove = document.createElement('button');
       btnRemove.className = 'cc-btn sm danger';
       btnRemove.type = 'button';
-      btnRemove.textContent = '移除旧条目';
+      btnRemove.textContent = L.removeOldEntry;
       btnRemove.addEventListener('click', () => {
         state.draftPolicy.grants = state.draftPolicy.grants.filter((g) => !samePath(g.path, selNode.path));
         if (state.draftPolicy.version === 2) {
@@ -539,17 +757,19 @@ function updatePairChecker() {
   const j = Number($('checkProjectB').value);
   const cell = matrix.cells[i]?.[j];
   if (!cell) return;
+  const L = t();
   const badge = $('checkPairBadge');
-  badge.textContent = cell.allowed ? `可互通 · ${cell.label}` : `不可互通 · ${cell.label}`;
+  badge.textContent = cell.allowed ? L.connAllow(cell.label) : L.connBlock(cell.label);
   badge.className = `cc-pill ${cell.allowed ? 'online' : cell.level === 'isolated' ? '' : 'danger'}`;
   $('checkPairReason').textContent = cell.reason;
 }
 
 function renderWorkspaceView() {
+  const L = t();
   const grants = state.inspected?.grants || [];
   const grantsWrap = $('grantsList');
   if (grants.length === 0) {
-    grantsWrap.innerHTML = `<div class="cc-empty"><h3>暂无已放行目录</h3><p>点击上方「+ 选择总工作区」添加代码根目录，其下项目即可自动同项目互通。</p></div>`;
+    grantsWrap.innerHTML = `<div class="cc-empty"><h3>${L.grantsHeading}</h3><p>${L.wsBoxSub}</p></div>`;
   } else {
     grantsWrap.innerHTML = '';
     grants.forEach((g) => {
@@ -557,16 +777,16 @@ function renderWorkspaceView() {
       card.className = `cc-card ${g.status === 'healthy' ? 'online' : ''}`;
       const pill =
         g.status === 'healthy'
-          ? '<span class="cc-pill online">正常</span>'
+          ? `<span class="cc-pill online">${L.okTag}</span>`
           : g.status === 'drifted'
-            ? '<span class="cc-pill amber">身份漂移</span>'
+            ? `<span class="cc-pill amber">${L.driftedTag}</span>`
             : `<span class="cc-pill danger">${escapeHtml(g.status)}</span>`;
 
       card.innerHTML = `
         <div class="cc-card-meta">
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
             <span class="cc-card-title">${escapeHtml(g.displayName)}</span>
-            <span class="cc-pill">${g.entry.kind === 'parent' ? '总工作区' : '单项目'}</span>
+            <span class="cc-pill">${g.entry.kind === 'parent' ? L.parentTag : L.projectTag}</span>
             ${pill}
           </div>
           <div class="cc-card-sub mono" title="${escapeHtml(g.entry.path)}">${escapeHtml(g.entry.path)}</div>
@@ -578,14 +798,14 @@ function renderWorkspaceView() {
         const btnFix = document.createElement('button');
         btnFix.className = 'cc-btn sm';
         btnFix.type = 'button';
-        btnFix.textContent = '重绑';
+        btnFix.textContent = L.rebindBtn;
         btnFix.addEventListener('click', () => fixMemberGrant(g.entry.path, g.entry.kind));
         acts.appendChild(btnFix);
       }
       const btnDel = document.createElement('button');
       btnDel.className = 'cc-btn sm';
       btnDel.type = 'button';
-      btnDel.textContent = '移除';
+      btnDel.textContent = L.delBtn;
       btnDel.addEventListener('click', () => {
         const removed = state.draftPolicy.grants.splice(g.index, 1)[0];
         if (removed && state.draftPolicy.version === 2) {
@@ -664,9 +884,9 @@ function renderBackupsView() {
           <span class="cc-card-title mono" style="font-size:12px">${escapeHtml(b.id)}</span>
           <span class="cc-pill">${escapeHtml(b.reason)}</span>
         </div>
-        <div class="cc-card-sub">${escapeHtml(new Date(b.mtime).toLocaleString())} · ${b.groupsCount} 个互通组 · ${b.grantsCount} 个授权 · ${(b.bytes / 1024).toFixed(1)} KB</div>
+        <div class="cc-card-sub">${escapeHtml(new Date(b.mtime).toLocaleString())} · ${b.groupsCount} groups · ${b.grantsCount} grants · ${(b.bytes / 1024).toFixed(1)} KB</div>
       </div>
-      <button class="cc-btn sm" type="button">预览并回滚</button>
+      <button class="cc-btn sm" type="button">${t().previewRollback}</button>
     `;
     card.querySelector('button').addEventListener('click', () => handlePreviewRollback(b.id));
     wrap.appendChild(card);
@@ -796,11 +1016,12 @@ function openPlainConfirmModal({ title, diff, confirmLabel, onConfirm }) {
   if (diff.versionChanged) lines.push(`<div>• 策略格式升级：v${diff.beforeVersion} → v${diff.afterVersion}</div>`);
   if (lines.length === 0) lines.push(`<div class="cc-card-sub">分组列表结构已更新</div>`);
 
+  const L = t();
   $('modalBody').innerHTML = `
     <div class="cc-summary-box">${lines.join('')}</div>
-    <div class="cc-card-sub">保存前将自动备份旧版 <code>projects.json</code> 到 <code>backups/</code>，再执行原子写入。</div>
+    <div class="cc-card-sub">${L.backupNotice}</div>
     <details class="cc-details">
-      <summary>展开查看底层 JSON 差异（可选）</summary>
+      <summary>${L.jsonDiffSummary}</summary>
       <div class="cc-diff-grid">
         <pre class="cc-diff-pre mono">${escapeHtml(diff.beforeJson)}</pre>
         <pre class="cc-diff-pre mono">${escapeHtml(diff.afterJson)}</pre>
@@ -813,7 +1034,7 @@ function openPlainConfirmModal({ title, diff, confirmLabel, onConfirm }) {
   const btnCancel = document.createElement('button');
   btnCancel.className = 'cc-btn';
   btnCancel.type = 'button';
-  btnCancel.textContent = '取消';
+  btnCancel.textContent = L.cancel;
   btnCancel.addEventListener('click', closeModal);
 
   const btnOk = document.createElement('button');
@@ -843,9 +1064,9 @@ async function handleSaveClick() {
   try {
     const res = await api('/api/policy/preview-diff', { method: 'POST', body: { policy: state.draftPolicy } });
     openPlainConfirmModal({
-      title: '确认保存跨项目互联配置',
+      title: t().saveModalTitle,
       diff: res.diff,
-      confirmLabel: '确认保存并生效',
+      confirmLabel: t().saveConfirm,
       onConfirm: async () => {
         const saved = await api('/api/policy/save', {
           method: 'POST',
@@ -864,9 +1085,9 @@ async function handlePreviewRollback(backupId) {
   try {
     const res = await api(`/api/backups/${encodeURIComponent(backupId)}`);
     openPlainConfirmModal({
-      title: '确认回滚到历史备份',
+      title: t().rollbackModalTitle,
       diff: res.diff,
-      confirmLabel: '确认回滚',
+      confirmLabel: t().rollbackConfirm,
       onConfirm: async () => {
         await api(`/api/backups/${encodeURIComponent(backupId)}/rollback`, {
           method: 'POST',
@@ -887,7 +1108,8 @@ function bindEvents() {
   });
 
   $('btnToggleTheme').addEventListener('click', () => applyTheme(!state.dark));
-  $('btnRefresh').addEventListener('click', () => loadAll({ preserveDraft: true }).then(() => toast('已刷新最新配置', 'ok')));
+  $('btnToggleLang').addEventListener('click', () => applyLanguage(state.lang === 'zh' ? 'en' : 'zh'));
+  $('btnRefresh').addEventListener('click', () => loadAll({ preserveDraft: true }).then(() => toast(state.lang === 'en' ? 'Refreshed from disk' : '已刷新最新配置', 'ok')));
   $('btnRefreshBackups').addEventListener('click', () => loadAll({ preserveDraft: true }).then(() => toast('已刷新备份列表', 'ok')));
   $('btnHeaderNewGroup').addEventListener('click', createNewGroup);
   $('btnSave').addEventListener('click', handleSaveClick);
@@ -953,6 +1175,7 @@ function bindEvents() {
 }
 
 applyTheme(state.dark);
+applyLanguage(state.lang);
 bindEvents();
 switchView('groups');
-loadAll().catch((error) => toast(`加载失败：${error.message}`, 'err'));
+loadAll().catch((error) => toast(`Load failed: ${error.message}`, 'err'));

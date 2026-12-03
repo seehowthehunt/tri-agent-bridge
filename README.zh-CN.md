@@ -42,6 +42,11 @@
 
 ## 快速安装
 
+> **手头已经有 AI Agent（Antigravity / Claude Code / Codex）？** 不用自己敲命令，直接把下面这句话发给你的 AI，让它帮你全自动装完：
+> *“帮我克隆 `https://github.com/seehowthehunt/tri-agent-bridge`，先跑 `node --test "tests/*.test.mjs"` 验环境，再执行 `node scripts/install.mjs --target all` 装到我的桌面端并跑一次 `--doctor` 自检。”*
+
+也可以手动执行：
+
 ```powershell
 git clone https://github.com/seehowthehunt/tri-agent-bridge.git
 cd tri-agent-bridge
