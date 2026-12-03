@@ -385,10 +385,14 @@ export async function listDesktopCodexThreads({ limit = 30, timeoutMs = 10000, s
   if (hosts.length === 0) return null;
 
   let lastErr = null;
+  let sawLivePipeWithoutThreadId = false;
   const clampedLimit = Math.max(1, Math.min(Number(limit) || 30, 50));
 
   for (const host of hosts) {
-    if (!host.threadId) continue;
+    if (!host.threadId) {
+      sawLivePipeWithoutThreadId = true;
+      continue;
+    }
     try {
       const catalog = await listDesktopTools(host.pipePath, { timeoutMs, signal });
       const listTool = catalog.find((t) => t?.name === 'list_threads' && typeof t.namespace === 'string' && t.namespace);
@@ -450,7 +454,16 @@ export async function listDesktopCodexThreads({ limit = 30, timeoutMs = 10000, s
     }
   }
 
-  return lastErr ? { ok: false, error: lastErr.message } : null;
+  if (lastErr) return { ok: false, error: lastErr.message };
+  if (sawLivePipeWithoutThreadId) {
+    return {
+      ok: false,
+      code: 'CODEX_THREAD_ID_UNREGISTERED',
+      error:
+        'Codex Desktop pipe is live, but no threadId has been registered yet. Open any Codex Desktop chat and run bridge_doctor once to activate it.',
+    };
+  }
+  return null;
 }
 
 export async function sendDesktopCodexMessage({
@@ -772,6 +785,7 @@ export async function listCodexChats({
     ok: false,
     available: false,
     threads: [],
+    ...(desktopRes?.code ? { code: desktopRes.code } : {}),
     error:
       desktopRes?.error ||
       daemonErr?.message ||

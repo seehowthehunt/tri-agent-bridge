@@ -306,12 +306,25 @@ export async function runPolicyCli(argv, { env = process.env, confirmFn = showNa
 
   const decision = await confirmFn({ title: dialogTitle, subtitle, details });
   if (!decision?.approved) {
+    if (decision?.reason === 'hidden_desktop') {
+      return {
+        exitCode: 2,
+        json: {
+          status: 'hidden_desktop',
+          desktop: decision.desktop || 'unknown',
+          policy_modified: false,
+          message:
+            `当前命令运行在隔离隐藏桌面 (${decision.desktop || 'non-Default'}) 中，无法弹出用户可见的授权确认框（已快速中止，不等待超时）。` +
+            '请在普通桌面终端执行此命令，或直接双击 TriBridgePolicyManager.exe 在图形界面中修改。',
+        },
+      };
+    }
     return {
       exitCode: 2,
       json: {
-        status: 'rejected',
+        status: decision?.reason === 'timeout' ? 'timeout' : 'rejected',
         policy_modified: false,
-        message: '用户拒绝了本次权限修改请求，projects.json 未作任何改动。',
+        message: '用户拒绝了本次权限修改请求（或确认超时），projects.json 未作任何改动。',
       },
     };
   }

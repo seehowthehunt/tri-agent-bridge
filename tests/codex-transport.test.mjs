@@ -213,3 +213,21 @@ test('codex-transport: desktop pipe roundtrip, pre-write recheck, and 0.4.2 firs
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('codex-transport: live desktop pipe with empty threadId returns CODEX_THREAD_ID_UNREGISTERED instead of daemon unavailable', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tri-bridge-codex-nothread-'));
+  const pipePath = makeTestPipe('codex-nothread');
+
+  const server = net.createServer();
+  await new Promise((resolve) => server.listen(pipePath, resolve));
+  try {
+    publishCodexDesktopHost({ stateDir: dir, pipePath, threadId: '' });
+    const listed = await listDesktopCodexThreads({ stateDir: dir, limit: 10 });
+    assert.equal(listed?.ok, false);
+    assert.equal(listed?.code, 'CODEX_THREAD_ID_UNREGISTERED');
+    assert.match(listed?.error || '', /bridge_doctor/i);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

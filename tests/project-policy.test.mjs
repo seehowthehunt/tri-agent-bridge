@@ -83,3 +83,32 @@ test('ProjectGate: KeeVeeG v2 projects.json enforces directory identity, groups,
 
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('ProjectGate: hot-detects newly created default projects.json without restarting MCP or Sidecar', () => {
+  const dir = makeTempDir();
+  try {
+    const projA = path.join(dir, 'projA');
+    fs.mkdirSync(projA, { recursive: true });
+
+    // Start gate BEFORE ~/.config/GptClaudeBridge/projects.json exists -> must fail closed
+    const gate = createProjectGate({}, { homeDir: dir });
+    assert.equal(gate.file, null);
+    assert.throws(
+      () => gate.authorize({ direction: 'to_codex', senderCwd: projA, recipientCwd: projA }),
+      /No project policy file found/i,
+    );
+    assert.equal(gate.summary().file, null);
+
+    // User creates projects.json via Policy UI while MCP/Sidecar is still running
+    const defaultPolicy = path.join(dir, '.config', 'GptClaudeBridge', 'projects.json');
+    fs.mkdirSync(path.dirname(defaultPolicy), { recursive: true });
+    makeV2Policy(defaultPolicy, { grants: [projA] });
+
+    // Same gate instance immediately detects and enforces the new policy without restart
+    assert.equal(gate.file, defaultPolicy);
+    assert.equal(gate.summary().grants, 1);
+    assert.ok(gate.authorize({ direction: 'to_codex', senderCwd: projA, recipientCwd: projA }));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

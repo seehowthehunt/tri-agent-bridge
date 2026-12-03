@@ -104,3 +104,25 @@ test('CLI native popup gate: Reject leaves projects.json untouched; Approve writ
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('CLI hidden desktop fail-fast: returns exitCode 2 and clear diagnostic without modifying projects.json', async () => {
+  const root = makeTempDir();
+  try {
+    const projA = path.join(root, 'a');
+    const projB = path.join(root, 'b');
+    fs.mkdirSync(projA, { recursive: true });
+    fs.mkdirSync(projB, { recursive: true });
+    const policyFile = path.join(root, 'projects.json');
+
+    const res = await runPolicyCli(['group-add', projA, projB, '--policy', policyFile], {
+      confirmFn: async () => ({ approved: false, reason: 'hidden_desktop', desktop: 'exebox-test-123' }),
+    });
+    assert.equal(res.exitCode, 2);
+    assert.equal(res.json.status, 'hidden_desktop');
+    assert.equal(res.json.desktop, 'exebox-test-123');
+    assert.equal(res.json.policy_modified, false);
+    assert.equal(fs.existsSync(policyFile), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

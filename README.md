@@ -171,6 +171,9 @@ Make sure Antigravity Desktop is open and **"Tri-Agent Bridge Inbox"** is enable
 **Migrating from `keeveeg-bridge`**
 Avoid running `keeveeg-bridge` and `tri-agent-bridge` simultaneously with sending enabled so messages are never duplicated across separate ledgers. Your existing `projects.json` works directly with no changes.
 
+**Using CC Switch to manage MCP configs?**
+Users without CC Switch do not need any extra steps — `install.mjs` updates `~/.claude.json` and `~/.codex/config.toml` directly. If you use **CC Switch**, also register `tri-agent-bridge` inside CC Switch (launching `node.exe` directly with **no** `cmd /c` wrapper) so future CC Switch syncs do not overwrite your installed bridge entry.
+
 ---
 
 ## Credits & License

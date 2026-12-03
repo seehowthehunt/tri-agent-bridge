@@ -171,6 +171,9 @@ Codex Desktop 的 MCP 进程按需启动。打开 Codex 里的任意对话，先
 **从 `keeveeg-bridge` 迁移过来**
 迁移期间不要让 `keeveeg-bridge` 和 `tri-agent-bridge` 同时具备发送能力，否则同一条消息可能被发两次。原有的 `projects.json` 可以直接沿用，无需修改。
 
+**电脑装了 CC Switch 管理 MCP？**
+没装 CC Switch 的用户无需任何额外操作，`install.mjs` 会直接写入 `~/.claude.json` 和 `~/.codex/config.toml`。如果您使用 **CC Switch**，建议同步把 `tri-agent-bridge` 也登记进 CC Switch（注意确保 Claude 端直连 `node.exe`，不要套 `cmd /c`），避免日后点 CC Switch 同步时把已安装的桥接配置反覆盖掉。
+
 ---
 
 ## 致谢与协议

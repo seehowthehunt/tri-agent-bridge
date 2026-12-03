@@ -376,9 +376,10 @@ export function possiblyGranted(grants, cwd) {
  * - If NO policy file exists anywhere: fails closed unless TRI_BRIDGE_ALLOW_OPEN=1 is explicitly set.
  */
 export function createProjectGate(env = process.env, options = {}) {
-  const { file } = options.policyFile
-    ? { file: options.policyFile }
+  const resolved = options.policyFile
+    ? { file: options.policyFile, explicit: true }
     : resolvePolicyPath(env, options.homeDir);
+  const { file, explicit } = resolved;
 
   if (!file) {
     if (env[ALLOW_OPEN_ENV] === '1') {
@@ -428,40 +429,81 @@ export function createProjectGate(env = process.env, options = {}) {
         `No project policy file found (set ${PROJECT_POLICY_ENV} or create ~/.config/GptClaudeBridge/projects.json; refusing default open mode).`,
         'PROJECT_POLICY_MISSING',
       );
+    // Hot-detect newly created default projects.json without requiring client restart.
+    // Still fails closed whenever the file does not exist.
+    let dynamicGate = null;
+    const resolveDynamicGate = () => {
+      if (dynamicGate) return dynamicGate;
+      if (explicit) return null;
+      const fallback = defaultGptClaudePolicyPath(options.homeDir);
+      if (fs.existsSync(fallback)) {
+        dynamicGate = createProjectGate(env, { ...options, policyFile: fallback });
+        return dynamicGate;
+      }
+      return null;
+    };
     return Object.freeze({
       enabled: true,
-      file: null,
-      authorize: () => {
-        throw missingErr();
+      get file() {
+        return resolveDynamicGate()?.file ?? null;
       },
-      recheck: () => {
-        throw missingErr();
+      authorize: (request) => {
+        const active = resolveDynamicGate();
+        if (!active) throw missingErr();
+        return active.authorize(request);
       },
-      observer: () => {
-        throw missingErr();
+      recheck: (expected) => {
+        const active = resolveDynamicGate();
+        if (!active) throw missingErr();
+        return active.recheck(expected);
       },
-      evidence: () => {
-        throw missingErr();
+      observer: (expected) => {
+        const active = resolveDynamicGate();
+        if (!active) throw missingErr();
+        return active.observer(expected);
       },
-      withheld: (error) => observationBlocked(scoped(error)),
-      cardRequest: () => {
-        throw missingErr();
+      evidence: (authorized) => {
+        const active = resolveDynamicGate();
+        if (!active) throw missingErr();
+        return active.evidence(authorized);
       },
-      recheckCard: () => {
-        throw missingErr();
+      withheld: (error) => {
+        const active = resolveDynamicGate();
+        return active ? active.withheld(error) : observationBlocked(scoped(error));
       },
-      cardEvidence: () => {
-        throw missingErr();
+      cardRequest: (request) => {
+        const active = resolveDynamicGate();
+        if (!active) throw missingErr();
+        return active.cardRequest(request);
       },
-      visible: () => new Set(),
-      checkSameProject: () => {
-        throw missingErr();
+      recheckCard: (expected) => {
+        const active = resolveDynamicGate();
+        if (!active) throw missingErr();
+        return active.recheckCard(expected);
       },
-      summary: () => ({
-        enabled: true,
-        file: null,
-        error: 'No project policy file configured; failing closed.',
-      }),
+      cardEvidence: (authorized) => {
+        const active = resolveDynamicGate();
+        if (!active) throw missingErr();
+        return active.cardEvidence(authorized);
+      },
+      visible: (args) => {
+        const active = resolveDynamicGate();
+        return active ? active.visible(args) : new Set();
+      },
+      checkSameProject: (args) => {
+        const active = resolveDynamicGate();
+        if (!active) throw missingErr();
+        return active.checkSameProject(args);
+      },
+      summary: () => {
+        const active = resolveDynamicGate();
+        if (active) return active.summary();
+        return {
+          enabled: true,
+          file: null,
+          error: 'No project policy file configured; failing closed.',
+        };
+      },
     });
   }
 

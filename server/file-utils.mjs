@@ -90,14 +90,17 @@ export function restrictFileAclToCurrentUser(targetPath, { isDirectory = false }
   if (!winDir || !sid) return false;
   const icacls = path.join(winDir, 'System32', 'icacls.exe');
   const suffix = isDirectory ? '(OI)(CI)(F)' : '(F)';
+  const resolvedTarget = path.resolve(targetPath);
   const res = spawnSync(
     icacls,
     [
-      path.resolve(targetPath),
+      resolvedTarget,
       '/inheritance:r',
       '/grant:r',
       `*${sid}:${suffix}`,
+      '/grant:r',
       `*S-1-5-18:${suffix}`,
+      '/grant:r',
       `*S-1-5-32-544:${suffix}`,
     ],
     {
@@ -106,7 +109,37 @@ export function restrictFileAclToCurrentUser(targetPath, { isDirectory = false }
       timeout: 5000,
     },
   );
-  return res.status === 0;
+  if (res.status !== 0) return false;
+
+  // Verify inheritance stripping actually took effect and clean up any explicit sandbox/shared ACEs.
+  // Some Windows sandboxes exit 0 from icacls while silently ignoring /inheritance:r on %TEMP%.
+  const sharedAceRe = /CodexSandboxUsers|BUILTIN\\Users|Everyone/i;
+  const inspectOnce = () =>
+    spawnSync(icacls, [resolvedTarget], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 5000,
+    });
+
+  let inspect = inspectOnce();
+  if (inspect.status === 0 && typeof inspect.stdout === 'string' && sharedAceRe.test(inspect.stdout)) {
+    const removals = [];
+    if (/CodexSandboxUsers/i.test(inspect.stdout)) removals.push('/remove:g', 'CodexSandboxUsers');
+    if (/BUILTIN\\Users/i.test(inspect.stdout)) removals.push('/remove:g', '*S-1-5-32-545');
+    if (/Everyone/i.test(inspect.stdout)) removals.push('/remove:g', '*S-1-1-0');
+    if (removals.length > 0) {
+      spawnSync(icacls, [resolvedTarget, ...removals], {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 5000,
+      });
+      inspect = inspectOnce();
+    }
+    if (inspect.status !== 0 || typeof inspect.stdout !== 'string' || sharedAceRe.test(inspect.stdout)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function isDedicatedBridgeStateDir(dir, existedBefore) {
