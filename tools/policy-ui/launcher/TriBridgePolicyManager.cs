@@ -208,7 +208,7 @@ internal static class Program
                         using (var edgeProc = Process.Start(new ProcessStartInfo
                         {
                             FileName = edge,
-                            Arguments = "--app=" + QuoteArg(authUrl) + " --user-data-dir=" + QuoteArg(profileDir) + " --window-size=1120,760 --no-first-run",
+                            Arguments = "--app=" + QuoteArg(authUrl) + " --user-data-dir=" + QuoteArg(profileDir) + " --window-size=1080,720 --no-first-run --disable-gpu --disable-gpu-compositing",
                             UseShellExecute = false
                         }))
                         {

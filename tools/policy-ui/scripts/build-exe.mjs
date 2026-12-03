@@ -27,23 +27,34 @@ const csFile = path.join(rootDir, 'launcher', 'TriBridgePolicyManager.cs');
 const icoFile = path.join(rootDir, 'launcher', 'app.ico');
 const outExe = path.join(rootDir, 'TriBridgePolicyManager.exe');
 
-// Generate a crisp 32x32 blue TB badge .ico file using built-in Windows PowerShell + System.Drawing
+// Generate a crisp 48x48 minimalist charcoal (#18181B) tri-node badge .ico file
 const psExe = path.join(winDir, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 const iconScript = `
 Add-Type -AssemblyName System.Drawing
 $bmp = New-Object System.Drawing.Bitmap(48, 48)
 $g = [System.Drawing.Graphics]::FromImage($bmp)
 $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
-$rect = New-Object System.Drawing.Rectangle(0, 0, 48, 48)
-$brush = New-Object System.Drawing.Drawing2D.LinearGradientBrush($rect, [System.Drawing.Color]::FromArgb(37, 99, 235), [System.Drawing.Color]::FromArgb(14, 165, 233), 45.0)
-$g.FillRectangle($brush, 2, 2, 44, 44)
-$pen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(186, 230, 253), 2.0)
-$g.DrawRectangle($pen, 2, 2, 43, 43)
-$font = New-Object System.Drawing.Font('Segoe UI', 18, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
-$sf = New-Object System.Drawing.StringFormat
-$sf.Alignment = [System.Drawing.StringAlignment]::Center
-$sf.LineAlignment = [System.Drawing.StringAlignment]::Center
-$g.DrawString('TB', $font, [System.Drawing.Brushes]::White, (New-Object System.Drawing.RectangleF(0, 2, 48, 46)), $sf)
+$bg = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(24, 24, 27))
+$path = New-Object System.Drawing.Drawing2D.GraphicsPath
+$r = 12
+$path.AddArc(2, 2, $r, $r, 180, 90)
+$path.AddArc(46 - $r, 2, $r, $r, 270, 90)
+$path.AddArc(46 - $r, 46 - $r, $r, $r, 0, 90)
+$path.AddArc(2, 46 - $r, $r, $r, 90, 90)
+$path.CloseFigure()
+$g.FillPath($bg, $path)
+$borderPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(55, 255, 255, 255), 1.5)
+$g.DrawPath($borderPen, $path)
+$linePen = New-Object System.Drawing.Pen([System.Drawing.Color]::White, 3.0)
+$g.DrawLine($linePen, 16, 31, 24, 15)
+$g.DrawLine($linePen, 32, 31, 24, 15)
+$g.DrawLine($linePen, 16, 31, 32, 31)
+$nodeFill = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(24, 24, 27))
+$nodePen = New-Object System.Drawing.Pen([System.Drawing.Color]::White, 3.0)
+foreach ($pt in @(@(24,15), @(15,32), @(33,32))) {
+  $g.FillEllipse($nodeFill, $pt[0]-5, $pt[1]-5, 10, 10)
+  $g.DrawEllipse($nodePen, $pt[0]-5, $pt[1]-5, 10, 10)
+}
 $ms = New-Object System.IO.MemoryStream
 $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
 $png = $ms.ToArray()

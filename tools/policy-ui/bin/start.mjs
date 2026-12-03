@@ -62,11 +62,15 @@ function openUiWindow(authUrl, mode) {
     if (mode === 'app') {
       const edge = findEdgeExecutable();
       if (edge) {
-        const child = spawn(edge, [`--app=${authUrl}`, '--window-size=1280,860'], {
-          detached: true,
-          stdio: 'ignore',
-          windowsHide: false,
-        });
+        const child = spawn(
+          edge,
+          [`--app=${authUrl}`, '--window-size=1080,720', '--disable-gpu', '--disable-gpu-compositing'],
+          {
+            detached: true,
+            stdio: 'ignore',
+            windowsHide: false,
+          },
+        );
         child.unref();
         return;
       }

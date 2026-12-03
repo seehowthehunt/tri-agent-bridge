@@ -3,163 +3,250 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>三端跨项目互联管理 - Tri-Bridge Policy Manager</title>
+  <title>Tri-Bridge Policy · 跨项目互联管理</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <div class="page">
-    <header class="topbar">
-      <div class="brand">
-        <div class="brand-mark" aria-hidden="true">TB</div>
-        <div class="brand-copy">
-          <div class="brand-title">三端跨项目互联管理</div>
-          <div class="brand-sub">
-            <span>同项目自动互通 · 跨项目按组放行</span>
-            <span class="sep">·</span>
-            <span id="statusSummaryText">正在加载...</span>
-          </div>
+  <div class="cc-shell">
+    <!-- LEFT SIDEBAR (212px CC Switch Minimalist Shell) -->
+    <aside class="cc-sidebar">
+      <div class="cc-sidebar-head">
+        <div class="cc-brand">
+          <svg width="24" height="24" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+            <rect width="28" height="28" rx="8" fill="#18181B" />
+            <rect x="0.6" y="0.6" width="26.8" height="26.8" rx="7.4" stroke="rgba(255,255,255,0.14)" stroke-width="1.2" />
+            <circle cx="9" cy="18.5" r="2.4" stroke="#FFFFFF" stroke-width="1.9" />
+            <circle cx="19" cy="18.5" r="2.4" stroke="#FFFFFF" stroke-width="1.9" />
+            <circle cx="14" cy="9.2" r="2.4" stroke="#FFFFFF" stroke-width="1.9" />
+            <path d="M10.4 16.4L12.7 11.4M17.6 16.4L15.3 11.4M11.6 18.5H16.4" stroke="#FFFFFF" stroke-width="1.7" stroke-linecap="round" />
+          </svg>
+          <span>Tri-Bridge Policy</span>
         </div>
       </div>
 
-      <div class="topbar-actions">
-        <button id="btnDiscard" class="btn btn-ghost hidden" type="button">撤销改动</button>
-        <button id="btnSave" class="btn btn-primary hidden" type="button">保存生效</button>
-        <button id="btnNewGroup" class="btn btn-primary" type="button">+ 新建互通组</button>
-        <button id="btnOpenSettings" class="btn btn-secondary" type="button">
-          设置与备份
-          <span id="settingsBadge" class="dot-badge hidden" aria-hidden="true"></span>
+      <div class="cc-sidebar-scroll">
+        <div class="cc-nav-section-label"><span>跨项目互联</span></div>
+        <button class="cc-nav-item active" data-view="groups" type="button">
+          <span class="cc-nav-item-left">
+            <svg class="cc-icon" viewBox="0 0 24 24" fill="none"><path d="M9 12a3.5 3.5 0 0 1 3.5-3.5h3A3.5 3.5 0 0 1 19 12a3.5 3.5 0 0 1-3.5 3.5h-1.2M15 12a3.5 3.5 0 0 1-3.5 3.5h-3A3.5 3.5 0 0 1 5 12a3.5 3.5 0 0 1 3.5-3.5h1.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+            <span class="cc-nav-item-text">跨项目互通组</span>
+          </span>
+          <span id="navGroupsCount" class="cc-cat-count">0</span>
+        </button>
+
+        <button class="cc-nav-item" data-view="matrix" type="button">
+          <span class="cc-nav-item-left">
+            <svg class="cc-icon" viewBox="0 0 24 24" fill="none"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5" stroke="currentColor" stroke-width="1.7"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5" stroke="currentColor" stroke-width="1.7"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5" stroke="currentColor" stroke-width="1.7"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5" stroke="currentColor" stroke-width="1.7"/></svg>
+            <span class="cc-nav-item-text">连通总览</span>
+          </span>
+          <span id="navPairsCount" class="cc-cat-count">0</span>
+        </button>
+
+        <div class="cc-nav-divider"></div>
+        <div class="cc-nav-section-label"><span>目录与系统</span></div>
+
+        <button class="cc-nav-item" data-view="workspace" type="button">
+          <span class="cc-nav-item-left">
+            <svg class="cc-icon" viewBox="0 0 24 24" fill="none"><path d="M3.5 7.5A2 2 0 0 1 5.5 5.5h4.2l2 2h6.8a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-9Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+            <span class="cc-nav-item-text">工作区与黑名单</span>
+          </span>
+          <span class="cc-nav-right-meta">
+            <span id="navDriftDot" class="status-dot connecting hidden" title="有目录身份待修复"></span>
+            <span id="navEntriesCount" class="cc-cat-count">0</span>
+          </span>
+        </button>
+
+        <button class="cc-nav-item" data-view="cli" type="button">
+          <span class="cc-nav-item-left">
+            <svg class="cc-icon" viewBox="0 0 24 24" fill="none"><path d="M5 7l5 5-5 5M12 17h7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="cc-nav-item-text">AI 弹窗命令</span>
+          </span>
+        </button>
+
+        <button class="cc-nav-item" data-view="backups" type="button">
+          <span class="cc-nav-item-left">
+            <svg class="cc-icon" viewBox="0 0 24 24" fill="none"><path d="M4.5 12a7.5 7.5 0 1 0 2.1-5.2M4.5 5.5v3.8h3.8M12 8v4.2l2.8 1.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="cc-nav-item-text">备份与回滚</span>
+          </span>
+          <span id="navBackupsCount" class="cc-cat-count">0</span>
         </button>
       </div>
-    </header>
 
-    <main class="container">
-      <div id="v1Banner" class="notice notice-warn hidden">
-        <div>
-          <strong>检测到旧版 v1 策略文件：</strong>点击右侧升级为 v2 互通组格式，即可按组管理跨项目互联。
-        </div>
-        <button id="btnUpgradeV2" class="btn btn-primary btn-sm" type="button">升级为 v2 草稿</button>
+      <div class="cc-sidebar-footer">
+        <button id="btnToggleTheme" class="cc-footer-btn" type="button" title="切换浅色 / 炭黑深色">
+          <svg id="themeIconSun" class="cc-icon hidden" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="4" stroke="currentColor" stroke-width="1.8"/><path d="M12 3v2M12 19v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M3 12h2M19 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          <svg id="themeIconMoon" class="cc-icon" viewBox="0 0 24 24" fill="none"><path d="M19.5 14.5A7.5 7.5 0 0 1 9.5 4.5a7.5 7.5 0 1 0 10 10Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+          <span id="themeLabel">深色</span>
+        </button>
+        <button id="btnRefresh" class="cc-footer-btn" type="button" title="重新读取磁盘配置">
+          <svg class="cc-icon" viewBox="0 0 24 24" fill="none"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.8v3.7h-3.7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>刷新</span>
+        </button>
       </div>
+    </aside>
 
-      <div id="missingFileBanner" class="notice notice-info hidden">
-        <div>
-          <strong>首次使用提示：</strong>尚未生成 <code>projects.json</code>。新建一个互通组（或在“设置与备份”里放行代码总目录）后点击“保存生效”即可自动创建。
+    <!-- RIGHT MAIN CANVAS -->
+    <div class="cc-main">
+      <header class="cc-page-header">
+        <div class="cc-page-title">
+          <span id="pageTitle">跨项目互通组</span>
+          <span id="pageSub" class="cc-page-sub">同项目默认互通 · 跨项目按组放行</span>
         </div>
-      </div>
+        <div class="cc-header-actions">
+          <span id="dirtyPill" class="cc-pill amber hidden">有未保存更改</span>
+          <button id="btnDiscard" class="cc-btn hidden" type="button">撤销</button>
+          <button id="btnSave" class="cc-btn primary hidden" type="button">保存生效</button>
+          <button id="btnHeaderNewGroup" class="cc-btn primary" type="button">
+            <svg class="cc-icon-sm" viewBox="0 0 24 24" fill="none"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+            <span>新建互通组</span>
+          </button>
+        </div>
+      </header>
 
-      <section class="groups-section" aria-label="跨项目互通组">
-        <div class="section-head">
-          <div>
-            <h2>跨项目互通组</h2>
-            <p class="muted">每个组里的文件夹视为一个互通项目组，Antigravity / Claude / Codex 可在组内跨项目发消息；不在同一组的不同项目默认隔离。</p>
+      <div class="cc-page-scroll">
+        <!-- STATUS BANNERS -->
+        <div id="v1Banner" class="cc-banner amber hidden">
+          <div><strong>检测到旧版 v1 策略：</strong>升级为 v2 互通组格式即可按组管理跨项目互联。</div>
+          <button id="btnUpgradeV2" class="cc-btn primary" type="button">升级为 v2 草稿</button>
+        </div>
+
+        <div id="missingFileBanner" class="cc-banner neutral hidden">
+          <div><strong>尚未生成 <code>projects.json</code>：</strong>新建一个互通组或在「工作区与黑名单」放行总目录，然后点击右上角「保存生效」即可创建。</div>
+        </div>
+
+        <!-- VIEW 1: GROUPS -->
+        <section id="view-groups" class="cc-view active">
+          <!-- 3-Column Summary Strip (OwnerConsole style) -->
+          <div class="cc-tunnel-grid" id="summaryStrip"></div>
+
+          <!-- Search Bar (ConsolesPage style) -->
+          <div class="cc-search-wrap" style="margin-top:14px">
+            <svg class="cc-search-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <circle cx="11" cy="11" r="6.5" stroke="currentColor" stroke-width="1.8" />
+              <path d="M16 16l4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+            </svg>
+            <input id="groupSearchInput" class="cc-search-input" type="text" placeholder="搜索互通组内的项目名称或目录路径..." />
           </div>
-          <button id="btnRefreshMain" class="btn btn-ghost btn-sm" type="button">刷新</button>
-        </div>
 
-        <div id="groupsContainer" class="groups-grid"></div>
-      </section>
-    </main>
-  </div>
+          <div id="groupsContainer" class="cc-two-col"></div>
+        </section>
 
-  <!-- SECONDARY DRAWER: SETTINGS, MATRIX, 3-AI COMMAND & BACKUPS -->
-  <div id="drawerBackdrop" class="drawer-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="drawerTitle">
-    <div class="drawer-panel">
-      <div class="drawer-header">
-        <div>
-          <h3 id="drawerTitle">设置与备份</h3>
-          <div id="drawerPolicyPath" class="mono muted-xs"></div>
-        </div>
-        <button id="btnCloseDrawer" class="btn btn-ghost btn-sm" type="button">关闭</button>
-      </div>
-
-      <div class="drawer-tabs" id="drawerTabs">
-        <button class="drawer-tab active" data-dtab="workspace" type="button">工作区放行 & 黑名单</button>
-        <button class="drawer-tab" data-dtab="matrix" type="button">连通总览</button>
-        <button class="drawer-tab" data-dtab="ai" type="button">AI 一键弹窗改组用法</button>
-        <button class="drawer-tab" data-dtab="backups" type="button">备份与回滚</button>
-      </div>
-
-      <div class="drawer-body">
-        <div id="dtab-workspace" class="drawer-pane active">
-          <div class="subcard">
-            <h4>工作区目录放行（实现“同项目默认自动互联”）</h4>
-            <p class="muted-sm">添加您的代码总目录（如 <code>E:\AI_Coding</code>）为“总工作区”，其下所有子项目即可自动同项目互联，日常只需在主界面管理跨项目分组。</p>
-            <div class="inline-actions">
-              <button id="btnAddParentWorkspace" class="btn btn-primary btn-sm" type="button">+ 选择总工作区目录</button>
-              <button id="btnAddSingleProject" class="btn btn-secondary btn-sm" type="button">+ 选择单个项目放行</button>
-              <button id="btnAddDenyDir" class="btn btn-ghost-danger btn-sm" type="button">+ 添加禁止目录</button>
+        <!-- VIEW 2: CONNECTIVITY INSPECTOR (O(N) scalable for 20+ projects) -->
+        <section id="view-matrix" class="cc-view">
+          <div class="cc-ops-box" style="margin-bottom:14px">
+            <div class="cc-card-title" style="margin-bottom:8px">快速检测：任意两项目之间能否互通</div>
+            <div class="cc-manual-row" style="align-items:center">
+              <select id="checkProjectA" class="cc-input flex-1"></select>
+              <span class="cc-page-sub" style="flex-shrink:0">↔</span>
+              <select id="checkProjectB" class="cc-input flex-1"></select>
+              <span id="checkPairBadge" class="cc-pill">选择两个项目</span>
             </div>
-            <div class="manual-row">
-              <select id="manualTarget" class="input input-sm">
-                <option value="parent">总工作区（含所有子项目）</option>
-                <option value="project">单个项目放行</option>
-                <option value="deny">禁止黑名单</option>
-              </select>
-              <input id="manualPathInput" class="input input-sm flex-1 mono" type="text" placeholder="或直接粘贴绝对路径..." />
-              <button id="btnAddManualPath" class="btn btn-secondary btn-sm" type="button">添加</button>
-            </div>
+            <div id="checkPairReason" class="cc-card-sub" style="margin-top:6px;white-space:normal"></div>
           </div>
 
-          <div class="subcard">
-            <h4>已放行目录</h4>
-            <div id="grantsList" class="compact-list"></div>
-          </div>
-
-          <div class="subcard">
-            <h4>禁止黑名单（最高优先级拦截）</h4>
-            <div id="deniesList" class="compact-list"></div>
-          </div>
-        </div>
-
-        <div id="dtab-matrix" class="drawer-pane">
-          <div class="subcard">
-            <h4>项目互通关系总览</h4>
-            <p class="muted-sm">点击任意单元格查看两个目录之间的详细放行或拦截原因。</p>
-            <div id="matrixWrap" class="matrix-scroll"></div>
-            <div id="matrixDetail" class="detail-strip hidden"></div>
-          </div>
-        </div>
-
-        <div id="dtab-ai" class="drawer-pane">
-          <div class="subcard">
-            <h4>让 GPT / Claude / Antigravity 弹窗改组（零额外 MCP、零后台常驻）</h4>
-            <p class="muted-sm">三家 AI 在您的指挥下运行以下任意一行命令，屏幕中央会立刻弹出 Windows 授权确认框（<strong>无 --yes 跳过参数</strong>），您点 <strong>「允许并生效」</strong> 后自动备份并写入 <code>projects.json</code>。</p>
-            <div class="code-box-head">
-              <span>新建互通组（支持直接调 .exe 或 node bin/cli.mjs）</span>
-              <button id="btnCopyCliCmd" class="btn btn-secondary btn-xs" type="button">复制命令</button>
-            </div>
-            <pre id="cliSnippetPre" class="code-pre mono"></pre>
-          </div>
-        </div>
-
-        <div id="dtab-backups" class="drawer-pane">
-          <div class="subcard">
-            <div class="subcard-head">
-              <div>
-                <h4>历史备份与一键回滚</h4>
-                <p class="muted-sm">每次保存或弹窗批准前均自动存档，回滚前也会先备份当前状态。</p>
+          <div class="cc-conn-split">
+            <div class="cc-conn-list-pane">
+              <div class="cc-search-wrap" style="margin-bottom:8px">
+                <svg class="cc-search-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <circle cx="11" cy="11" r="6.5" stroke="currentColor" stroke-width="1.8" />
+                  <path d="M16 16l4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                </svg>
+                <input id="connSearchInput" class="cc-search-input" style="height:32px" type="text" placeholder="筛选项目..." />
               </div>
-              <button id="btnRefreshBackups" class="btn btn-ghost btn-xs" type="button">刷新</button>
+              <div id="connProjectList" class="cc-conn-list"></div>
             </div>
-            <div id="backupsList" class="compact-list"></div>
+
+            <div class="cc-conn-detail-pane" id="connDetailPane"></div>
           </div>
-        </div>
+        </section>
+
+        <!-- VIEW 3: WORKSPACE & DENIES -->
+        <section id="view-workspace" class="cc-view">
+          <div class="cc-ops-box">
+            <div class="cc-box-head">
+              <div>
+                <div class="cc-card-title">目录放行与禁止黑名单</div>
+                <div class="cc-card-sub">将代码总目录（如 <code>E:\AI_Coding</code>）设为「总工作区」，其下所有子项目即可默认同项目自动互联。</div>
+              </div>
+            </div>
+            <div class="cc-action-bar">
+              <button id="btnAddParentWorkspace" class="cc-btn primary" type="button">+ 选择总工作区</button>
+              <button id="btnAddSingleProject" class="cc-btn" type="button">+ 选择单项目放行</button>
+              <button id="btnAddDenyDir" class="cc-btn danger" type="button">+ 添加禁止目录</button>
+            </div>
+            <div class="cc-manual-row">
+              <select id="manualTarget" class="cc-input" style="width:170px">
+                <option value="parent">总工作区 (parent)</option>
+                <option value="project">单项目放行 (project)</option>
+                <option value="deny">禁止黑名单 (deny)</option>
+              </select>
+              <input id="manualPathInput" class="cc-input mono flex-1" type="text" placeholder="或粘贴绝对路径，如 E:\Projects\Demo" />
+              <button id="btnAddManualPath" class="cc-btn" type="button">加入草稿</button>
+            </div>
+          </div>
+
+          <div class="cc-group-heading">已放行目录 (grants)</div>
+          <div id="grantsList" class="cc-two-col"></div>
+
+          <div class="cc-group-heading">禁止黑名单 (denies · 最高优先级拦截)</div>
+          <div id="deniesList" class="cc-two-col"></div>
+        </section>
+
+        <!-- VIEW 4: AI POPUP CLI -->
+        <section id="view-cli" class="cc-view">
+          <div class="cc-ops-box" style="margin-bottom:14px">
+            <div class="cc-card-title">三端 AI 原生弹窗改组（零额外 MCP、零后台常驻）</div>
+            <div class="cc-card-sub" style="white-space:normal;margin-top:4px">
+              GPT（Codex）、Claude、Antigravity 在您的指挥下运行以下任意一行命令，屏幕正中会立刻弹出 Windows 授权确认框（代码层面拒绝 <code>--yes</code> / <code>--force</code>，默认焦点在「拒绝」），仅在您亲手点击「允许并生效」后才自动备份并原子写入 <code>projects.json</code>。
+            </div>
+          </div>
+
+          <div class="terminal-panel">
+            <div class="terminal-header">
+              <span style="font-size:12px;font-weight:600;color:#e4e4e7">CLI 调用示例（Windows PowerShell / CMD）</span>
+              <button id="btnCopyCliCmd" class="cc-term-btn" type="button">复制全部命令</button>
+            </div>
+            <div class="terminal-body">
+              <pre id="cliSnippetPre" class="terminal-pre"></pre>
+            </div>
+          </div>
+
+          <div class="cc-ops-box" style="margin-top:14px">
+            <div class="cc-card-title">当前策略文件路径</div>
+            <div id="policyPathLine" class="cc-card-sub mono" style="margin-top:4px;white-space:normal;word-break:break-all"></div>
+          </div>
+        </section>
+
+        <!-- VIEW 5: BACKUPS -->
+        <section id="view-backups" class="cc-view">
+          <div class="cc-ops-box" style="margin-bottom:14px">
+            <div class="cc-box-head" style="margin-bottom:0">
+              <div>
+                <div class="cc-card-title">自动备份快照与一键回滚</div>
+                <div class="cc-card-sub">每次保存或弹窗批准前都会自动存档至 <code>backups/</code>；回滚前同样会先备份当前状态。</div>
+              </div>
+              <button id="btnRefreshBackups" class="cc-btn" type="button">刷新列表</button>
+            </div>
+          </div>
+          <div id="backupsList" class="cc-stack"></div>
+        </section>
       </div>
     </div>
   </div>
 
   <!-- MODAL: PLAIN-LANGUAGE SAVE / ROLLBACK CONFIRM -->
-  <div id="modalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
-    <div class="modal-card">
-      <div class="modal-header">
+  <div id="modalBackdrop" class="cc-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="cc-modal">
+      <div class="cc-modal-head">
         <h3 id="modalTitle">确认保存变更</h3>
-        <button id="btnCloseModal" class="btn btn-ghost btn-sm" type="button">关闭</button>
+        <button id="btnCloseModal" class="cc-btn" type="button">关闭</button>
       </div>
-      <div id="modalBody" class="modal-body"></div>
-      <div id="modalFooter" class="modal-footer"></div>
+      <div id="modalBody" class="cc-modal-body"></div>
+      <div id="modalFooter" class="cc-modal-footer"></div>
     </div>
   </div>
 
-  <div id="toastStack" class="toast-stack" aria-live="polite"></div>
+  <div id="toastStack" class="cc-toast-stack" aria-live="polite"></div>
 
   <script type="module" src="/app.js"></script>
 </body>
