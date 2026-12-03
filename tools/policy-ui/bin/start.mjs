@@ -13,6 +13,7 @@ function parseArgs(argv) {
     policyFile: null,
     mode: 'app', // 'app' | 'browser' | 'headless'
     launcherProtocol: false,
+    autoExit: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -26,6 +27,9 @@ function parseArgs(argv) {
       opts.mode = 'headless';
     } else if (arg === '--launcher-protocol') {
       opts.launcherProtocol = true;
+      opts.autoExit = true;
+    } else if (arg === '--auto-exit') {
+      opts.autoExit = true;
     } else if (arg === '--help' || arg === '-h') {
       console.log(`
 Tri-Bridge Policy Manager UI
@@ -64,7 +68,14 @@ function openUiWindow(authUrl, mode) {
       if (edge) {
         const child = spawn(
           edge,
-          [`--app=${authUrl}`, '--window-size=1080,720', '--disable-gpu', '--disable-gpu-compositing'],
+          [
+            `--app=${authUrl}`,
+            '--window-size=1080,720',
+            '--no-first-run',
+            '--no-default-browser-check',
+            '--disable-gpu',
+            '--disable-gpu-compositing',
+          ],
           {
             detached: true,
             stdio: 'ignore',
@@ -92,6 +103,7 @@ const opts = parseArgs(process.argv.slice(2));
 const instance = createPolicyUiServer({
   policyFile: opts.policyFile,
   exitOnShutdown: true,
+  autoExitOnDisconnect: opts.autoExit,
 });
 
 const info = await instance.listen(opts.port);

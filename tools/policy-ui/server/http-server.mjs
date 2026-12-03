@@ -147,8 +147,47 @@ export function createPolicyUiServer(options = {}) {
   const csrfToken = crypto.randomBytes(32).toString('base64url');
   const uiDir = options.uiDir || UI_DIR;
   const appRoot = path.resolve(__dirname, '..');
+  const autoExitOnDisconnect = Boolean(options.autoExitOnDisconnect);
+  const startupGraceMs = Number.isFinite(options.startupGraceMs) ? options.startupGraceMs : 60000;
+  const disconnectGraceMs = Number.isFinite(options.disconnectGraceMs) ? options.disconnectGraceMs : 1500;
 
   let boundPort = null;
+  let shuttingDown = false;
+  let startupTimer = null;
+  let disconnectTimer = null;
+  const liveClients = new Set();
+
+  const clearLifecycleTimers = () => {
+    if (startupTimer) {
+      clearTimeout(startupTimer);
+      startupTimer = null;
+    }
+    if (disconnectTimer) {
+      clearTimeout(disconnectTimer);
+      disconnectTimer = null;
+    }
+  };
+
+  const triggerGracefulShutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    clearLifecycleTimers();
+    for (const client of liveClients) {
+      try {
+        clearInterval(client.pingTimer);
+        client.res.end();
+      } catch {
+        // ignore
+      }
+    }
+    liveClients.clear();
+    server.close(() => {
+      if (options.exitOnShutdown) process.exit(0);
+    });
+    if (typeof server.closeAllConnections === 'function') {
+      server.closeAllConnections();
+    }
+  };
 
   const expectedHost = () => `127.0.0.1:${boundPort}`;
   const expectedOrigin = () => `http://127.0.0.1:${boundPort}`;
@@ -369,13 +408,44 @@ export function createPolicyUiServer(options = {}) {
         return;
       }
 
+      if (method === 'GET' && pathname === '/api/live') {
+        clearLifecycleTimers();
+        res.writeHead(200, {
+          ...securityHeaders(),
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          Connection: 'keep-alive',
+        });
+        res.write(': connected\n\n');
+        const pingTimer = setInterval(() => {
+          try {
+            res.write(': ping\n\n');
+          } catch {
+            // ignore
+          }
+        }, 15000);
+        pingTimer.unref?.();
+        const client = { res, pingTimer };
+        liveClients.add(client);
+
+        let cleaned = false;
+        const onDisconnect = () => {
+          if (cleaned) return;
+          cleaned = true;
+          clearInterval(pingTimer);
+          liveClients.delete(client);
+          if (autoExitOnDisconnect && !shuttingDown && liveClients.size === 0) {
+            if (disconnectTimer) clearTimeout(disconnectTimer);
+            disconnectTimer = setTimeout(triggerGracefulShutdown, disconnectGraceMs);
+          }
+        };
+        req.on('close', onDisconnect);
+        res.on('close', onDisconnect);
+        return;
+      }
+
       if (method === 'POST' && pathname === '/api/shutdown') {
         sendJson(res, 200, { shuttingDown: true });
-        setTimeout(() => {
-          server.close(() => {
-            if (options.exitOnShutdown) process.exit(0);
-          });
-        }, 120);
+        setTimeout(triggerGracefulShutdown, 120);
         return;
       }
 
@@ -405,6 +475,9 @@ export function createPolicyUiServer(options = {}) {
           resolve();
         });
       });
+      if (autoExitOnDisconnect && liveClients.size === 0 && !shuttingDown) {
+        startupTimer = setTimeout(triggerGracefulShutdown, startupGraceMs);
+      }
       return {
         host: '127.0.0.1',
         port: boundPort,
@@ -413,7 +486,23 @@ export function createPolicyUiServer(options = {}) {
       };
     },
     async close() {
-      await new Promise((resolve) => server.close(() => resolve()));
+      shuttingDown = true;
+      clearLifecycleTimers();
+      for (const client of liveClients) {
+        try {
+          clearInterval(client.pingTimer);
+          client.res.end();
+        } catch {
+          // ignore
+        }
+      }
+      liveClients.clear();
+      await new Promise((resolve) => {
+        server.close(() => resolve());
+        if (typeof server.closeAllConnections === 'function') {
+          server.closeAllConnections();
+        }
+      });
     },
   };
 }

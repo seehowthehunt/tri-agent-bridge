@@ -205,30 +205,38 @@ internal static class Program
                         );
                         Directory.CreateDirectory(profileDir);
 
+                        // Suppress Microsoft Edge First Run Experience (FRE) welcome wizard on fresh profile
+                        string firstRunSentinel = Path.Combine(profileDir, "First Run");
+                        if (!File.Exists(firstRunSentinel))
+                        {
+                            try { File.WriteAllText(firstRunSentinel, string.Empty); } catch { }
+                        }
+
+                        // Launch Edge in isolated --app window mode.
+                        // IMPORTANT: On first launch or with Startup Boost, the initial msedge.exe launcher
+                        // process often hands off to a child browser process and exits within ~200ms.
+                        // Never kill nodeProc on edgeProc.HasExited — let nodeProc's /api/live SSE lifecycle
+                        // exit cleanly ~1.5s after the UI window actually closes (or after startup grace).
                         using (var edgeProc = Process.Start(new ProcessStartInfo
                         {
                             FileName = edge,
-                            Arguments = "--app=" + QuoteArg(authUrl) + " --user-data-dir=" + QuoteArg(profileDir) + " --window-size=1080,720 --no-first-run --disable-gpu --disable-gpu-compositing",
+                            Arguments = "--app=" + QuoteArg(authUrl)
+                                + " --user-data-dir=" + QuoteArg(profileDir)
+                                + " --window-size=1080,720"
+                                + " --no-first-run --no-default-browser-check --disable-sync --disable-extensions --disable-background-mode"
+                                + " --disable-features=msEdgeFRE,msEdgeOnRamp"
+                                + " --disable-gpu --disable-gpu-compositing",
                             UseShellExecute = false
                         }))
                         {
-                            // Wait until EITHER the user closes the Edge app window OR Node exits.
-                            while (!nodeProc.HasExited && edgeProc != null && !edgeProc.HasExited)
-                            {
-                                Thread.Sleep(250);
-                            }
+                            nodeProc.WaitForExit();
                         }
                     }
                     else
                     {
-                        // Browser fallback if Edge is unavailable: open default browser and show a small wait box
+                        // Browser fallback if Edge is unavailable: open default browser; nodeProc auto-exits when tab closes
                         Process.Start(new ProcessStartInfo { FileName = authUrl, UseShellExecute = true });
-                        MessageBox.Show(
-                            "已在默认浏览器打开管理页面。\n使用完毕后点击“确定”即可自动关闭本机服务。",
-                            "Tri-Bridge Policy Manager",
-                            MessageBoxButtons.OK,
-                            MessageBoxIcon.Information
-                        );
+                        nodeProc.WaitForExit();
                     }
                 }
                 finally

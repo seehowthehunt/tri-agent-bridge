@@ -167,3 +167,62 @@ test('HTTP Server: enforces launch token, HttpOnly cookie, DNS rebinding Host ch
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('HTTP Server: /api/live SSE keeps server alive across Edge handoff & F5 reload, then auto-shuts down after window close', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tbpm-live-'));
+  const policyFile = path.join(root, 'projects.json');
+  const app = createPolicyUiServer({
+    policyFile,
+    backupDir: path.join(root, 'backups'),
+    autoExitOnDisconnect: true,
+    startupGraceMs: 5000,
+    disconnectGraceMs: 180,
+    exitOnShutdown: false,
+  });
+
+  const info = await app.listen(0);
+  let closed = false;
+  app.server.once('close', () => {
+    closed = true;
+  });
+
+  try {
+    const authRes = await rawRequest({ port: info.port, urlPath: `/auth?token=${app.launchToken}` });
+    assert.equal(authRes.status, 302);
+    const cookieHeader = authRes.headers['set-cookie'][0].split(';')[0];
+
+    const openSse = () =>
+      new Promise((resolve, reject) => {
+        const req = http.request(
+          {
+            host: '127.0.0.1',
+            port: info.port,
+            path: '/api/live',
+            method: 'GET',
+            headers: { Host: `127.0.0.1:${info.port}`, Cookie: cookieHeader },
+          },
+          (res) => {
+            res.once('data', () => resolve({ req, res }));
+          },
+        );
+        req.on('error', reject);
+        req.end();
+      });
+
+    // 1. Connect first SSE client, then simulate F5 refresh (disconnect + quick reconnect within grace)
+    const conn1 = await openSse();
+    conn1.req.destroy();
+    await new Promise((r) => setTimeout(r, 50));
+    const conn2 = await openSse();
+    await new Promise((r) => setTimeout(r, 260));
+    assert.equal(closed, false, 'server must stay alive across F5 reload reconnect');
+
+    // 2. Final window close (disconnect without reconnect) triggers graceful auto-shutdown
+    conn2.req.destroy();
+    await new Promise((r) => setTimeout(r, 350));
+    assert.equal(closed, true, 'server must auto-close shortly after last UI window closes');
+  } finally {
+    await app.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

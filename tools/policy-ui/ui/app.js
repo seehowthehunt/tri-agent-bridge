@@ -1174,8 +1174,25 @@ function bindEvents() {
   });
 }
 
+function connectLiveLifecycle() {
+  if (typeof EventSource === 'undefined') return;
+  try {
+    const stream = new EventSource('/api/live');
+    window.addEventListener('pagehide', () => {
+      try {
+        stream.close();
+      } catch {
+        // ignore
+      }
+    });
+  } catch {
+    // ignore
+  }
+}
+
 applyTheme(state.dark);
 applyLanguage(state.lang);
 bindEvents();
 switchView('groups');
+connectLiveLifecycle();
 loadAll().catch((error) => toast(`Load failed: ${error.message}`, 'err'));
