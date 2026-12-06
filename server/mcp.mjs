@@ -128,10 +128,10 @@ export function inspectClaudeMcpLaunchConfig({ homeDir = null, claudeJsonPath = 
     wrapped_in_cmd: wrapped,
     locations: wrappedLocations,
     warning: wrapped
-      ? 'Claude MCP entry for tri-agent-bridge is wrapped with cmd /c, which breaks direct parent-PID caller verification on Windows.'
+      ? 'Claude MCP entry for tri-agent-bridge is wrapped with cmd /c (verified 1-hop System32\\cmd.exe fallback is active, though direct node.exe launch is still recommended).'
       : null,
     hint: wrapped
-      ? 'Back up ~/.claude.json, change the tri-agent-bridge MCP command to call node.exe directly (without cmd /c), ensure sync tools such as CC Switch do not re-wrap it, and restart Claude Desktop.'
+      ? 'Direct node.exe launch (without cmd /c) avoids spawning an extra cmd.exe hop; verified 1-hop System32\\cmd.exe wrapping is tolerated if re-introduced by sync tools such as CC Switch.'
       : null,
   };
 }
@@ -1193,7 +1193,8 @@ export function createTriBridgeServer(options = {}) {
       if (found.started) throw refuse('This ticket was already used.');
       if (!(ticket.expires_at > Date.now())) throw refuse('The ticket has expired.');
 
-      const switchOff = cardTickets.sessionRequestRefusal(cardRootsOverride);
+      const effectiveCardRoots = cardRootsOverride || cardTickets.resolveDefaultCardRoots(gate.file);
+      const switchOff = cardTickets.sessionRequestRefusal(effectiveCardRoots);
       if (switchOff) throw refuse(`Session requests are not accepted: ${switchOff}.`);
 
       if (ticket.scope && !gate.enabled) {
@@ -1251,15 +1252,23 @@ export function createTriBridgeServer(options = {}) {
         toolUse,
         replyObs.BRIDGE_SERVER_NAMES.map((s) => `mcp__${s}__bridge_card_probe`),
       );
-      const program = deps.installedCardProgram(cardRootsOverride);
+      const effectiveCardRoots = cardRootsOverride || cardTickets.resolveDefaultCardRoots(gate.file);
+      const cardStore = cardTickets.cardStoreView(effectiveCardRoots, caller.sourceCwd);
+      const program = deps.installedCardProgram(effectiveCardRoots);
       return {
         ok: true,
         caller: { session_id: caller.fromId, cwd: caller.sourceCwd },
         call: { tool_use_id_present: Boolean(toolUse), ...call },
-        card_store: cardTickets.cardStoreView(cardRootsOverride, caller.sourceCwd),
+        card_store: cardStore,
         card_program: program.command
           ? { verified: true, version: program.version, inventory: program.inventory.slice(0, 12), extension: program.extension }
-          : { verified: false, reason: program.reason },
+          : cardStore.source === 'bridge-settings'
+            ? {
+                verified: false,
+                optional: true,
+                reason: 'legacy Local Card Bridge Desktop extension is not installed (not required when using bridge-settings.json)',
+              }
+            : { verified: false, reason: program.reason },
       };
     },
   );

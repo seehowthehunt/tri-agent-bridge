@@ -8,7 +8,7 @@ import { createTriBridgeServer } from '../server/mcp.mjs';
 import { directoryBinding } from '../server/project-policy.mjs';
 import { createProjectGate } from '../server/project-gate.mjs';
 import { claudeTranscript } from '../server/reply-observation.mjs';
-import { codexNoticeIds } from '../server/card-tickets.mjs';
+import { cardStoreView, codexNoticeIds, sessionRequestRefusal } from '../server/card-tickets.mjs';
 import { buildClaudeInnerBody } from '../server/peer-envelope.mjs';
 
 async function callMcp(server, method, params = {}) {
@@ -1066,4 +1066,41 @@ test('R2/R3/R4 Real-Path Phase 2 (ZERO skip flags): first-turn sender-evidence, 
   }
 
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('bridge-settings.json takes precedence over legacy LocalCardBridge and works with LocalCardBridge removed', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tri-bridge-settings-'));
+  try {
+    const settingsFile = path.join(dir, 'bridge-settings.json');
+    const legacyHome = path.join(dir, 'LocalCardBridge');
+    const roots = { extensionRoots: [], home: legacyHome, settingsFile };
+
+    // 1. Neither bridge-settings.json nor LocalCardBridge exists -> fail closed
+    assert.match(sessionRequestRefusal(roots) || '', /bridge-settings\.json/i);
+    assert.equal(cardStoreView(roots).auto_start_cards, false);
+
+    // 2. Legacy LocalCardBridge exists with auto_start_cards=true -> fallback allows
+    fs.mkdirSync(legacyHome, { recursive: true });
+    fs.writeFileSync(path.join(legacyHome, 'config.json'), JSON.stringify({ auto_start_cards: true, projects: [] }), 'utf8');
+    assert.equal(sessionRequestRefusal(roots), null);
+    assert.equal(cardStoreView(roots).source, 'legacy-local-card-bridge');
+    assert.equal(cardStoreView(roots).auto_start_cards, true);
+
+    // 3. bridge-settings.json exists with auto_start_cards=false -> overrides legacy true (fail closed)
+    fs.writeFileSync(settingsFile, JSON.stringify({ version: 1, auto_start_cards: false }), 'utf8');
+    assert.match(sessionRequestRefusal(roots) || '', /auto_start_cards.*off/i);
+    assert.equal(cardStoreView(roots).source, 'bridge-settings');
+    assert.equal(cardStoreView(roots).auto_start_cards, false);
+
+    // 4. bridge-settings.json enabled AND legacy LocalCardBridge completely removed -> still succeeds!
+    fs.writeFileSync(settingsFile, JSON.stringify({ version: 1, auto_start_cards: true }), 'utf8');
+    fs.rmSync(legacyHome, { recursive: true, force: true });
+    assert.equal(sessionRequestRefusal(roots), null);
+    const view = cardStoreView(roots);
+    assert.equal(view.source, 'bridge-settings');
+    assert.equal(view.auto_start_cards, true);
+    assert.equal(view.legacy_extension_required, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

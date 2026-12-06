@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { createPolicyUiServer } from '../server/http-server.mjs';
 import { createProjectGate } from '../../../server/project-gate.mjs';
+import { sessionRequestRefusal } from '../../../server/card-tickets.mjs';
 
 function makeTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'tbpm-http-'));
@@ -221,6 +222,87 @@ test('HTTP Server: /api/live SSE keeps server alive across Edge handoff & F5 rel
     conn2.req.destroy();
     await new Promise((r) => setTimeout(r, 350));
     assert.equal(closed, true, 'server must auto-close shortly after last UI window closes');
+  } finally {
+    await app.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('HTTP Server: /api/bridge-settings manages auto_start_cards independently of projects.json and unlocks tri-agent-bridge', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tbpm-bs-'));
+  const policyFile = path.join(root, 'projects.json');
+  const legacyFile = path.join(root, 'legacy', 'config.json');
+  fs.mkdirSync(path.dirname(legacyFile), { recursive: true });
+  fs.writeFileSync(legacyFile, JSON.stringify({ auto_start_cards: true, allow_all_git: true }), 'utf8');
+
+  const app = createPolicyUiServer({
+    policyFile,
+    backupDir: path.join(root, 'backups'),
+    legacyCardConfigFile: legacyFile,
+  });
+  const info = await app.listen(0);
+  try {
+    const authRes = await rawRequest({ port: info.port, urlPath: `/auth?token=${app.launchToken}` });
+    const cookieHeader = authRes.headers['set-cookie'][0].split(';')[0];
+    const sessRes = await rawRequest({ port: info.port, urlPath: '/api/session', headers: { Cookie: cookieHeader } });
+    const csrf = sessRes.json.csrfToken;
+
+    // 1. Before saving bridge-settings.json, detects legacy LocalCardBridge fallback
+    const initial = await rawRequest({ port: info.port, urlPath: '/api/bridge-settings', headers: { Cookie: cookieHeader } });
+    assert.equal(initial.status, 200);
+    assert.equal(initial.json.exists, false);
+    assert.equal(initial.json.source, 'legacy-local-card-bridge');
+    assert.equal(initial.json.auto_start_cards, true);
+
+    // 2. POST without CSRF blocked
+    const noCsrf = await rawRequest({
+      port: info.port,
+      method: 'POST',
+      urlPath: '/api/bridge-settings',
+      headers: { Cookie: cookieHeader, Origin: info.origin },
+      body: { auto_start_cards: true },
+    });
+    assert.equal(noCsrf.status, 403);
+
+    // 3. Save auto_start_cards=true -> writes bridge-settings.json (without allow_all_git, without touching projects.json)
+    const savedOn = await rawRequest({
+      port: info.port,
+      method: 'POST',
+      urlPath: '/api/bridge-settings',
+      headers: { Cookie: cookieHeader, 'X-CSRF-Token': csrf, Origin: info.origin },
+      body: { auto_start_cards: true },
+    });
+    assert.equal(savedOn.status, 200);
+    assert.equal(savedOn.json.exists, true);
+    assert.equal(savedOn.json.source, 'bridge-settings');
+    assert.equal(savedOn.json.auto_start_cards, true);
+    assert.equal(fs.existsSync(policyFile), false, 'must not touch or create projects.json');
+
+    const rawSettings = JSON.parse(fs.readFileSync(savedOn.json.file, 'utf8'));
+    assert.equal(rawSettings.auto_start_cards, true);
+    assert.equal(rawSettings.allow_all_git, undefined, 'must never migrate allow_all_git');
+
+    // 4. Delete legacy LocalCardBridge config -> tri-agent-bridge sessionRequestRefusal STILL succeeds!
+    fs.rmSync(path.dirname(legacyFile), { recursive: true, force: true });
+    assert.equal(
+      sessionRequestRefusal({ extensionRoots: [], home: path.dirname(legacyFile), settingsFile: savedOn.json.file }),
+      null,
+    );
+
+    // 5. Toggle off -> tri-agent-bridge immediately refuses session requests
+    const savedOff = await rawRequest({
+      port: info.port,
+      method: 'POST',
+      urlPath: '/api/bridge-settings',
+      headers: { Cookie: cookieHeader, 'X-CSRF-Token': csrf, Origin: info.origin },
+      body: { auto_start_cards: false },
+    });
+    assert.equal(savedOff.status, 200);
+    assert.equal(savedOff.json.auto_start_cards, false);
+    assert.match(
+      sessionRequestRefusal({ extensionRoots: [], home: path.dirname(legacyFile), settingsFile: savedOn.json.file }) || '',
+      /auto_start_cards.*off/i,
+    );
   } finally {
     await app.close();
     fs.rmSync(root, { recursive: true, force: true });

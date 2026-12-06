@@ -231,8 +231,14 @@ export function accountFolders() {
   return { local: path.join(home, 'AppData', 'Local'), roaming: path.join(home, 'AppData', 'Roaming') };
 }
 
-function cardRoots(roots) {
-  if (roots) return roots;
+export function defaultBridgeSettingsPath(policyFile = null) {
+  if (typeof policyFile === 'string' && policyFile.trim()) {
+    return path.join(path.dirname(path.resolve(policyFile)), 'bridge-settings.json');
+  }
+  return path.join(os.userInfo().homedir, '.config', 'GptClaudeBridge', 'bridge-settings.json');
+}
+
+export function resolveDefaultCardRoots(policyFile = null) {
   const { local, roaming } = accountFolders();
   const extensionRoots = [
     ...(() => {
@@ -247,7 +253,22 @@ function cardRoots(roots) {
     })(),
     path.join(roaming, 'Claude', 'Claude Extensions'),
   ];
-  return { extensionRoots, home: path.join(local, 'LocalCardBridge') };
+  return {
+    extensionRoots,
+    home: path.join(local, 'LocalCardBridge'),
+    settingsFile: defaultBridgeSettingsPath(policyFile),
+  };
+}
+
+function cardRoots(roots) {
+  if (roots) {
+    return {
+      extensionRoots: Array.isArray(roots.extensionRoots) ? roots.extensionRoots : [],
+      home: roots.home ?? null,
+      settingsFile: roots.settingsFile ?? null,
+    };
+  }
+  return resolveDefaultCardRoots();
 }
 
 const CARD_EXTENSION = 'local-card-desktop';
@@ -318,6 +339,9 @@ export function installedCardProgram(roots = null) {
   ) {
     return { reason: 'the installed card extension has an invalid inventory' };
   }
+  if (!home) {
+    return { reason: 'legacy card runtime directory is not configured' };
+  }
   const runtime = path.join(home, 'runtime', key);
   try {
     if (fs.readFileSync(path.join(runtime, '.ready'), 'utf8').trim().toUpperCase() !== key) {
@@ -351,42 +375,155 @@ export function installedCardProgram(roots = null) {
   return { command: path.join(runtime, 'CardBridge.exe'), home, version, extension: dir, inventory: key };
 }
 
-export function cardStoreView(roots, cwd) {
-  const file = path.join(cardRoots(roots).home, 'config.json');
-  try {
-    const stat = fs.statSync(file, { bigint: true });
-    const bytes = fs.readFileSync(file);
-    const config = JSON.parse(bytes.toString('utf8'));
-    const same = (a, b) => typeof a === 'string' && path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
-    return {
-      file,
-      file_id: `${stat.dev}:${stat.ino}`,
-      size: Number(stat.size),
-      sha256_prefix: crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 12),
-      auto_start_cards: config.auto_start_cards === true,
-      card_grants: (config.projects ?? []).length,
-      caller_directory_granted: Boolean(cwd) && (config.projects ?? []).some((p) => same(p?.expected_cwd, cwd)),
-    };
-  } catch (error) {
-    return { file, error: error.code ?? 'unreadable' };
+const MAX_BRIDGE_SETTINGS_BYTES = 64 * 1024;
+
+function readSessionRequestSettings(roots = null) {
+  const { settingsFile, home } = cardRoots(roots);
+
+  if (settingsFile) {
+    let stat = null;
+    let missing = false;
+    try {
+      stat = fs.lstatSync(settingsFile, { bigint: true });
+    } catch (error) {
+      if (error?.code === 'ENOENT') {
+        missing = true;
+      } else {
+        return {
+          source: 'bridge-settings',
+          file: settingsFile,
+          error: error?.code ?? 'unreadable',
+          auto_start_cards: false,
+          refusal: 'the tri-agent-bridge settings file could not be read',
+        };
+      }
+    }
+
+    if (!missing) {
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1n || stat.size > BigInt(MAX_BRIDGE_SETTINGS_BYTES)) {
+        return {
+          source: 'bridge-settings',
+          file: settingsFile,
+          error: 'not_regular_file',
+          auto_start_cards: false,
+          refusal: 'the tri-agent-bridge settings file is not a regular file',
+        };
+      }
+      try {
+        const bytes = fs.readFileSync(settingsFile);
+        const config = JSON.parse(bytes.toString('utf8'));
+        const enabled = config?.auto_start_cards === true;
+        return {
+          source: 'bridge-settings',
+          file: settingsFile,
+          file_id: `${stat.dev}:${stat.ino}`,
+          size: Number(stat.size),
+          sha256_prefix: crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 12),
+          auto_start_cards: enabled,
+          legacy_extension_required: false,
+          refusal: enabled
+            ? null
+            : 'the tri-agent-bridge switch for Codex session requests (auto_start_cards) is off in bridge-settings.json',
+        };
+      } catch (error) {
+        return {
+          source: 'bridge-settings',
+          file: settingsFile,
+          error: error?.code ?? 'invalid_json',
+          auto_start_cards: false,
+          refusal: 'the tri-agent-bridge settings file could not be parsed',
+        };
+      }
+    }
   }
+
+  if (home) {
+    const legacyFile = path.join(home, 'config.json');
+    try {
+      const stat = fs.lstatSync(legacyFile, { bigint: true });
+      if (!stat.isFile() || stat.isSymbolicLink()) {
+        return {
+          source: 'legacy-local-card-bridge',
+          file: legacyFile,
+          error: 'not_regular_file',
+          auto_start_cards: false,
+          refusal: 'the card extension settings file is not a regular file',
+        };
+      }
+      const bytes = fs.readFileSync(legacyFile);
+      const config = JSON.parse(bytes.toString('utf8'));
+      const enabled = config?.auto_start_cards === true;
+      return {
+        source: 'legacy-local-card-bridge',
+        file: legacyFile,
+        file_id: `${stat.dev}:${stat.ino}`,
+        size: Number(stat.size),
+        sha256_prefix: crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 12),
+        auto_start_cards: enabled,
+        legacyConfig: config,
+        refusal: enabled ? null : 'the card extension switch for Codex session requests is off',
+      };
+    } catch (error) {
+      return {
+        source: settingsFile ? 'none' : 'legacy-local-card-bridge',
+        file: settingsFile || legacyFile,
+        error: error?.code ?? 'unreadable',
+        auto_start_cards: false,
+        refusal: settingsFile
+          ? 'the session request switch is not enabled (enable auto_start_cards in Tri-Bridge Policy Manager / bridge-settings.json)'
+          : 'the card extension settings could not be read',
+      };
+    }
+  }
+
+  return {
+    source: 'none',
+    file: settingsFile || null,
+    error: 'ENOENT',
+    auto_start_cards: false,
+    refusal: 'the session request switch is not enabled (enable auto_start_cards in Tri-Bridge Policy Manager / bridge-settings.json)',
+  };
+}
+
+export function cardStoreView(roots, cwd) {
+  const state = readSessionRequestSettings(roots);
+  if (state.error) {
+    return {
+      source: state.source,
+      file: state.file,
+      auto_start_cards: false,
+      error: state.error,
+    };
+  }
+  const base = {
+    source: state.source,
+    file: state.file,
+    file_id: state.file_id,
+    size: state.size,
+    sha256_prefix: state.sha256_prefix,
+    auto_start_cards: state.auto_start_cards,
+  };
+  if (state.source === 'bridge-settings') {
+    return {
+      ...base,
+      legacy_extension_required: false,
+    };
+  }
+  const same = (a, b) => typeof a === 'string' && path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+  const projects = state.legacyConfig?.projects ?? [];
+  return {
+    ...base,
+    card_grants: projects.length,
+    caller_directory_granted: Boolean(cwd) && projects.some((p) => same(p?.expected_cwd, cwd)),
+  };
 }
 
 /**
- * Checks whether the user enabled "接受 Codex 建会话请求" (`auto_start_cards === true`) in Local Card Bridge Desktop.
+ * Checks whether the user enabled "接受 Codex 建会话请求" (`auto_start_cards === true`)
+ * in Tri-Bridge's own `bridge-settings.json` (preferred) or legacy Local Card Bridge Desktop `config.json`.
  */
 export function sessionRequestRefusal(roots = null) {
-  const configPath = path.join(cardRoots(roots).home, 'config.json');
-  let config;
-  try {
-    const stat = fs.lstatSync(configPath);
-    if (!stat.isFile() || stat.isSymbolicLink()) return 'the card extension settings file is not a regular file';
-    config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-  } catch {
-    return 'the card extension settings could not be read';
-  }
-  if (config.auto_start_cards !== true) return 'the card extension switch for Codex session requests is off';
-  return null;
+  return readSessionRequestSettings(roots).refusal;
 }
 
 export const claudeTranscript = (env, sessionId, cwd) =>

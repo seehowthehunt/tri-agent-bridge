@@ -164,6 +164,22 @@
 
         <!-- VIEW 3: WORKSPACE & DENIES -->
         <section id="view-workspace" class="cc-view">
+          <div class="cc-ops-box" style="margin-bottom:14px">
+            <div class="cc-box-head" style="margin-bottom:8px;align-items:center">
+              <div>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  <span id="bsTitle" class="cc-card-title">跨端建会话请求开关（auto_start_cards）</span>
+                  <span id="bsStatusBadge" class="cc-pill">检测中...</span>
+                </div>
+                <div id="bsSub" class="cc-card-sub" style="white-space:normal;margin-top:4px">
+                  允许已授权的 Codex 会话通过 <code>check_session_ticket</code> 向 Claude 发起一键建会话请求（<code>claude-review-companion</code> 依赖此开关）。独立保存在 <code>bridge-settings.json</code>，不修改 <code>projects.json</code>，不迁移旧扩展的 <code>allow_all_git</code>。
+                </div>
+              </div>
+              <button id="btnToggleAutoStartCards" class="cc-btn primary" type="button">开启</button>
+            </div>
+            <div id="bsPathLine" class="cc-card-sub mono" style="white-space:normal;word-break:break-all"></div>
+          </div>
+
           <div class="cc-ops-box">
             <div class="cc-box-head">
               <div>

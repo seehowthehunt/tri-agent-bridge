@@ -22,6 +22,7 @@ import {
   resolvePolicyPath,
   upgradeV1ToV2,
 } from '../lib/policy-core.mjs';
+import { BridgeSettingsStore } from '../lib/bridge-settings.mjs';
 import { PolicyStore } from '../lib/policy-store.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -140,6 +141,9 @@ export function createPolicyUiServer(options = {}) {
     : resolvePolicyPath(env, options.homeDir);
 
   const store = new PolicyStore(resolved.file, { backupDir: options.backupDir || null });
+  const bridgeSettingsStore = new BridgeSettingsStore(resolved.file, {
+    legacyConfigFile: options.legacyCardConfigFile,
+  });
   const folderPicker = options.folderPicker || pickNativeFolder;
 
   const launchToken = options.launchToken || crypto.randomBytes(32).toString('base64url');
@@ -283,6 +287,7 @@ export function createPolicyUiServer(options = {}) {
           csrfToken,
           policyFile: resolved.file,
           policySource: resolved.source,
+          bridgeSettingsFile: bridgeSettingsStore.settingsFile,
           backupDir: store.backupDir,
           exePath: path.join(appRoot, 'TriBridgePolicyManager.exe'),
           cliPath: path.join(appRoot, 'bin', 'cli.mjs'),
@@ -383,6 +388,22 @@ export function createPolicyUiServer(options = {}) {
         return;
       }
 
+      if (method === 'GET' && pathname === '/api/bridge-settings') {
+        sendJson(res, 200, bridgeSettingsStore.read());
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/bridge-settings') {
+        const body = await readJsonBody(req);
+        if (typeof body.auto_start_cards !== 'boolean') {
+          sendJson(res, 400, { error: 'auto_start_cards must be a boolean' });
+          return;
+        }
+        const saved = bridgeSettingsStore.write({ auto_start_cards: body.auto_start_cards });
+        sendJson(res, 200, saved);
+        return;
+      }
+
       if (method === 'GET' && pathname === '/api/backups') {
         sendJson(res, 200, { backups: store.listBackups() });
         return;
@@ -464,6 +485,7 @@ export function createPolicyUiServer(options = {}) {
     launchToken,
     csrfToken,
     store,
+    bridgeSettingsStore,
     policyFile: resolved.file,
     async listen(port = 0) {
       await new Promise((resolve, reject) => {

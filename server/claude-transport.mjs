@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { canonicalLocalSocket } from './local-socket.mjs';
-import { readJsonlTail } from './file-utils.mjs';
+import { readJsonlTail, resolveKernelWindowsDirectory } from './file-utils.mjs';
 
 /**
  * Native Claude Desktop Code / Claude Code CLI session inbox transport.
@@ -245,14 +245,64 @@ export function resolveClaudeSession(
   };
 }
 
+const cachedWinParentInfo = new Map();
+
+function inspectWindowsParentProcess(pid, { spawn = spawnSync } = {}) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  const res = spawn(
+    'powershell.exe',
+    [
+      '-NoLogo',
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      `$p = Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}" -ErrorAction Stop; ` +
+        `@{ ParentProcessId = $p.ParentProcessId; ExecutablePath = $p.ExecutablePath; CommandLine = $p.CommandLine; CreationFileTimeUtc = $p.CreationDate.ToUniversalTime().ToFileTimeUtc().ToString() } | ConvertTo-Json -Compress`,
+    ],
+    { encoding: 'utf8', windowsHide: true, timeout: 5000, maxBuffer: 32768 },
+  );
+  if (res.error || res.status !== 0 || typeof res.stdout !== 'string' || !res.stdout.trim()) return null;
+  try {
+    const parsed = JSON.parse(res.stdout.trim());
+    return {
+      parentPid: Number(parsed.ParentProcessId),
+      executablePath: typeof parsed.ExecutablePath === 'string' ? parsed.ExecutablePath : '',
+      commandLine: typeof parsed.CommandLine === 'string' ? parsed.CommandLine : '',
+      creationFileTimeUtc: typeof parsed.CreationFileTimeUtc === 'string' ? parsed.CreationFileTimeUtc : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function isVerifiedCmdMcpWrapper(parentInfo, { windowsDir = resolveKernelWindowsDirectory() } = {}) {
+  if (!parentInfo || !windowsDir) return false;
+  if (!Number.isSafeInteger(parentInfo.parentPid) || parentInfo.parentPid <= 0) return false;
+  const expectedCmd = path.win32.resolve(windowsDir, 'System32', 'cmd.exe').toLowerCase();
+  const actualExe = typeof parentInfo.executablePath === 'string' && parentInfo.executablePath.trim()
+    ? path.win32.resolve(parentInfo.executablePath.trim()).toLowerCase()
+    : '';
+  if (actualExe !== expectedCmd) return false;
+  const cmdLine = typeof parentInfo.commandLine === 'string' ? parentInfo.commandLine : '';
+  if (!/\s\/c\s/i.test(cmdLine)) return false;
+  if (!/tri-agent-bridge[\\/]+server[\\/]+mcp\.mjs/i.test(cmdLine)) return false;
+  return true;
+}
+
 /**
  * Identify the calling Claude Code session from direct parent PID & exported socket.
+ * On Windows, if an external sync tool wrapped the MCP command in `cmd /c`, allows strictly
+ * 1 verified hop through `<SystemRoot>\System32\cmd.exe` whose command line launches
+ * `tri-agent-bridge/server/mcp.mjs` and whose grandparent matches the live Claude session.
  */
 export function resolveClaudeCaller({
   registryDir,
   parentPid = process.ppid,
   socketPath = process.env.CLAUDE_CODE_MESSAGING_SOCKET,
   skipProcessCheck = false,
+  platform = process.platform,
+  inspectParentProcess = null,
+  windowsDir = null,
 } = {}) {
   let directory;
   try {
@@ -264,9 +314,40 @@ export function resolveClaudeCaller({
   if (socketPath !== undefined && !ownSocket) return null;
   if (!Number.isSafeInteger(parentPid) || parentPid <= 0) return null;
 
-  const matches = readNativeRecords(directory).filter(
-    (rec) => rec.pid === parentPid && (!ownSocket || canonicalLocalSocket(rec.messagingSocketPath) === ownSocket),
-  );
+  const records = readNativeRecords(directory);
+  const findByPid = (pid) =>
+    records.filter((rec) => rec.pid === pid && (!ownSocket || canonicalLocalSocket(rec.messagingSocketPath) === ownSocket));
+
+  let matches = findByPid(parentPid);
+  if (matches.length !== 1 && platform === 'win32') {
+    let parentInfo;
+    if (typeof inspectParentProcess === 'function') {
+      parentInfo = inspectParentProcess(parentPid);
+    } else {
+      if (!cachedWinParentInfo.has(parentPid)) {
+        cachedWinParentInfo.set(parentPid, inspectWindowsParentProcess(parentPid));
+      }
+      parentInfo = cachedWinParentInfo.get(parentPid);
+    }
+    const effectiveWinDir = windowsDir || resolveKernelWindowsDirectory();
+    if (isVerifiedCmdMcpWrapper(parentInfo, { windowsDir: effectiveWinDir })) {
+      const gpMatches = findByPid(parentInfo.parentPid).filter((rec) => {
+        if (
+          typeof parentInfo.creationFileTimeUtc === 'string' &&
+          /^[0-9]+$/.test(parentInfo.creationFileTimeUtc) &&
+          typeof rec.procStart === 'string' &&
+          /^[0-9]+$/.test(rec.procStart)
+        ) {
+          return BigInt(parentInfo.creationFileTimeUtc) >= BigInt(rec.procStart);
+        }
+        return true;
+      });
+      if (gpMatches.length === 1) {
+        matches = gpMatches;
+      }
+    }
+  }
+
   if (matches.length !== 1) return null;
   try {
     return resolveClaudeSession(matches[0].sessionId, { registryDir: directory, skipProcessCheck });

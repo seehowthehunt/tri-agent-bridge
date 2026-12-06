@@ -9,6 +9,7 @@ import {
   buildClaudePeerContent,
   discoverClaudeSessions,
   readClaudeSessionHistory,
+  resolveClaudeCaller,
   sendToClaudeSession,
 } from '../server/claude-transport.mjs';
 import { canonicalLocalSocket } from '../server/local-socket.mjs';
@@ -137,6 +138,114 @@ test('claude-transport: omits from-mode="bypass" by default, emits only when ver
     );
   } finally {
     await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('claude-transport: resolveClaudeCaller permits verified 1-hop System32\\cmd.exe MCP wrapper and rejects arbitrary shells', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tri-bridge-claude-cmd-'));
+  const registryDir = path.join(dir, 'sessions');
+  fs.mkdirSync(registryDir, { recursive: true });
+  try {
+    const claudePid = process.pid;
+    const cmdPid = claudePid + 99999;
+    const pipePath = makeTestPipe('claude-cmd');
+    const canon = canonicalLocalSocket(pipePath);
+    const token = crypto.randomBytes(16).toString('hex');
+    const sessionId = 'claude-sess-cmd-1';
+    const pidDomain = process.platform === 'win32' ? `win32:${os.hostname().toLowerCase()}` : 'darwin';
+    const procStart = '133900000000000000';
+
+    fs.writeFileSync(
+      path.join(registryDir, `${claudePid}.json`),
+      JSON.stringify({
+        pid: claudePid,
+        sessionId,
+        name: 'Claude Cmd Test',
+        cwd: dir,
+        status: 'idle',
+        entrypoint: 'claude-desktop',
+        procStart,
+        pidDomain,
+        messagingSocketPath: pipePath,
+      }),
+      'utf8',
+    );
+    const keyHash = crypto.createHash('sha256').update(canon).digest('hex');
+    fs.writeFileSync(
+      path.join(registryDir, `${claudePid}.${keyHash}.key`),
+      JSON.stringify({ peerToken: token, procStartFt: procStart, pidDomain }),
+      'utf8',
+    );
+
+    // 1. Verified 1-hop System32\cmd.exe launching tri-agent-bridge/server/mcp.mjs -> resolves cleanly!
+    const ok = resolveClaudeCaller({
+      registryDir,
+      parentPid: cmdPid,
+      socketPath: pipePath,
+      skipProcessCheck: true,
+      platform: 'win32',
+      windowsDir: 'C:\\Windows',
+      inspectParentProcess: () => ({
+        parentPid: claudePid,
+        executablePath: 'C:\\Windows\\System32\\cmd.exe',
+        commandLine: 'cmd.exe /c "F:\\code ide\\Node.js\\node.exe" C:/Users/demo/.gemini/config/plugins/tri-agent-bridge/server/mcp.mjs --host claude',
+        creationFileTimeUtc: '133900000000005000',
+      }),
+    });
+    assert.equal(ok?.session_id, sessionId);
+
+    // 2. Non-cmd.exe intermediate process (e.g. bash.exe) -> strictly rejected
+    const badExe = resolveClaudeCaller({
+      registryDir,
+      parentPid: cmdPid,
+      socketPath: pipePath,
+      skipProcessCheck: true,
+      platform: 'win32',
+      windowsDir: 'C:\\Windows',
+      inspectParentProcess: () => ({
+        parentPid: claudePid,
+        executablePath: 'C:\\Program Files\\Git\\usr\\bin\\bash.exe',
+        commandLine: 'bash -c "node tri-agent-bridge/server/mcp.mjs --host claude"',
+        creationFileTimeUtc: '133900000000005000',
+      }),
+    });
+    assert.equal(badExe, null);
+
+    // 3. System32\cmd.exe running an unrelated command -> strictly rejected
+    const badCmdLine = resolveClaudeCaller({
+      registryDir,
+      parentPid: cmdPid,
+      socketPath: pipePath,
+      skipProcessCheck: true,
+      platform: 'win32',
+      windowsDir: 'C:\\Windows',
+      inspectParentProcess: () => ({
+        parentPid: claudePid,
+        executablePath: 'C:\\Windows\\System32\\cmd.exe',
+        commandLine: 'cmd.exe /c whoami',
+        creationFileTimeUtc: '133900000000005000',
+      }),
+    });
+    assert.equal(badCmdLine, null);
+
+    // 4. cmd.exe created BEFORE grandparent Claude process (PID reuse spoofing) -> strictly rejected
+    const staleStart = resolveClaudeCaller({
+      registryDir,
+      parentPid: cmdPid,
+      socketPath: pipePath,
+      skipProcessCheck: true,
+      platform: 'win32',
+      windowsDir: 'C:\\Windows',
+      inspectParentProcess: () => ({
+        parentPid: claudePid,
+        executablePath: 'C:\\Windows\\System32\\cmd.exe',
+        commandLine: 'cmd.exe /c node tri-agent-bridge/server/mcp.mjs --host claude',
+        creationFileTimeUtc: '133800000000000000',
+      }),
+    });
+    assert.equal(staleStart, null);
+  } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

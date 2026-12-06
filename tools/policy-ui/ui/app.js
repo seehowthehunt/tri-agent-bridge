@@ -88,6 +88,18 @@ const I18N = {
     rollbackConfirm: '确认回滚',
     jsonDiffSummary: '展开查看底层 JSON 差异（可选）',
     backupNotice: '保存前将自动备份旧版 projects.json 到 backups/，再执行原子写入。',
+    bsTitle: '跨端建会话请求开关（auto_start_cards）',
+    bsSub: '允许已授权的 Codex 会话通过 check_session_ticket 向 Claude 发起一键建会话请求（claude-review-companion 依赖此开关）。独立保存在 bridge-settings.json，不修改 projects.json，不迁移 allow_all_git。',
+    bsOnOwned: '已开启 · bridge-settings.json',
+    bsOffOwned: '已关闭 · bridge-settings.json',
+    bsOnLegacy: '已开启 · 兼容读旧 LocalCardBridge（建议点右侧接管）',
+    bsOffLegacy: '已关闭 · 兼容读旧 LocalCardBridge',
+    bsNone: '未配置（默认关闭）',
+    bsBtnEnable: '开启并保存',
+    bsBtnDisable: '关闭开关',
+    bsBtnTakeover: '接管到 bridge-settings.json',
+    bsSavedOn: '已开启跨端建会话请求，并保存到 bridge-settings.json',
+    bsSavedOff: '已关闭跨端建会话请求，并保存到 bridge-settings.json',
   },
   en: {
     docTitle: 'Tri-Bridge Policy · Cross-Project Manager',
@@ -175,11 +187,24 @@ const I18N = {
     rollbackConfirm: 'Rollback Now',
     jsonDiffSummary: 'Show raw JSON diff (optional)',
     backupNotice: 'Previous projects.json will be backed up to backups/ before atomic replacement.',
+    bsTitle: 'Cross-Session Start Requests (auto_start_cards)',
+    bsSub: 'Allow authorized Codex sessions to request one-click Claude sessions via check_session_ticket (used by claude-review-companion). Stored separately in bridge-settings.json without touching projects.json or migrating allow_all_git.',
+    bsOnOwned: 'Enabled · bridge-settings.json',
+    bsOffOwned: 'Disabled · bridge-settings.json',
+    bsOnLegacy: 'Enabled · legacy LocalCardBridge fallback (click to take over)',
+    bsOffLegacy: 'Disabled · legacy LocalCardBridge fallback',
+    bsNone: 'Not configured (off by default)',
+    bsBtnEnable: 'Enable & Save',
+    bsBtnDisable: 'Disable',
+    bsBtnTakeover: 'Take Over to bridge-settings.json',
+    bsSavedOn: 'Enabled session start requests in bridge-settings.json',
+    bsSavedOff: 'Disabled session start requests in bridge-settings.json',
   },
 };
 
 const state = {
   session: null,
+  bridgeSettings: null,
   exists: false,
   savedRevision: null,
   savedPolicy: null,
@@ -273,6 +298,8 @@ function applyLanguage(lang) {
   $('connSearchInput').placeholder = L.connSearchPh;
   $('wsBoxTitle').textContent = L.wsBoxTitle;
   $('wsBoxSub').textContent = L.wsBoxSub;
+  $('bsTitle').textContent = L.bsTitle;
+  $('bsSub').textContent = L.bsSub;
   $('btnAddParentWorkspace').textContent = L.addParent;
   $('btnAddSingleProject').textContent = L.addProject;
   $('btnAddDenyDir').textContent = L.addDeny;
@@ -340,7 +367,12 @@ async function syncDraftInspection() {
 async function loadAll({ preserveDraft = false } = {}) {
   const session = await api('/api/session');
   state.session = session;
-  const [policyData, backupsData] = await Promise.all([api('/api/policy'), api('/api/backups')]);
+  const [policyData, backupsData, bridgeSettingsData] = await Promise.all([
+    api('/api/policy'),
+    api('/api/backups'),
+    api('/api/bridge-settings'),
+  ]);
+  state.bridgeSettings = bridgeSettingsData;
 
   state.exists = policyData.exists;
   state.savedRevision = policyData.revision;
@@ -893,10 +925,43 @@ function renderBackupsView() {
   });
 }
 
+function renderBridgeSettingsCard() {
+  const L = t();
+  const bs = state.bridgeSettings;
+  const badge = $('bsStatusBadge');
+  const btn = $('btnToggleAutoStartCards');
+  const pathLine = $('bsPathLine');
+  if (!bs || !badge || !btn || !pathLine) return;
+
+  const isOn = bs.auto_start_cards === true;
+  if (bs.source === 'bridge-settings') {
+    badge.textContent = isOn ? L.bsOnOwned : L.bsOffOwned;
+    badge.className = `cc-pill ${isOn ? 'online' : ''}`;
+    btn.textContent = isOn ? L.bsBtnDisable : L.bsBtnEnable;
+    btn.className = `cc-btn ${isOn ? '' : 'primary'}`;
+    btn.dataset.nextValue = String(!isOn);
+  } else if (bs.source === 'legacy-local-card-bridge') {
+    badge.textContent = isOn ? L.bsOnLegacy : L.bsOffLegacy;
+    badge.className = `cc-pill ${isOn ? 'amber' : ''}`;
+    btn.textContent = isOn ? L.bsBtnTakeover : L.bsBtnEnable;
+    btn.className = 'cc-btn primary';
+    btn.dataset.nextValue = 'true';
+  } else {
+    badge.textContent = L.bsNone;
+    badge.className = 'cc-pill';
+    btn.textContent = L.bsBtnEnable;
+    btn.className = 'cc-btn primary';
+    btn.dataset.nextValue = 'true';
+  }
+
+  pathLine.textContent = `${bs.file}${bs.updated_at ? ` · ${new Date(bs.updated_at).toLocaleString()}` : ''}`;
+}
+
 function renderAll() {
   renderChrome();
   renderGroupsView();
   renderMatrixView();
+  renderBridgeSettingsCard();
   renderWorkspaceView();
   renderCliView();
   renderBackupsView();
@@ -1145,6 +1210,24 @@ function bindEvents() {
   });
 
   $('btnAddParentWorkspace').addEventListener('click', () => addWorkspaceOrDeny('parent'));
+  $('btnToggleAutoStartCards').addEventListener('click', async () => {
+    const btn = $('btnToggleAutoStartCards');
+    const nextVal = btn.dataset.nextValue === 'true';
+    btn.disabled = true;
+    try {
+      const saved = await api('/api/bridge-settings', {
+        method: 'POST',
+        body: { auto_start_cards: nextVal },
+      });
+      state.bridgeSettings = saved;
+      renderBridgeSettingsCard();
+      toast(nextVal ? t().bsSavedOn : t().bsSavedOff, 'ok');
+    } catch (error) {
+      toast(`${error.message}`, 'err');
+    } finally {
+      btn.disabled = false;
+    }
+  });
   $('btnAddSingleProject').addEventListener('click', () => addWorkspaceOrDeny('project'));
   $('btnAddDenyDir').addEventListener('click', () => addWorkspaceOrDeny('deny'));
   $('btnAddManualPath').addEventListener('click', () => {
