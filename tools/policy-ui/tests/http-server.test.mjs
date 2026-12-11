@@ -83,11 +83,20 @@ test('HTTP Server: enforces launch token, HttpOnly cookie, DNS rebinding Host ch
     assert.match(setCookie, /SameSite=Strict/i);
     const cookieHeader = setCookie.split(';')[0];
 
-    // 4. Fetch session & CSRF token via cookie
+    // 4. Fetch session & CSRF token via cookie + verify icon assets are served with correct MIME types
     const sessRes = await rawRequest({ port: info.port, urlPath: '/api/session', headers: { Cookie: cookieHeader } });
     assert.equal(sessRes.status, 200);
     const csrf = sessRes.json.csrfToken;
     assert.ok(csrf);
+
+    const svgRes = await rawRequest({ port: info.port, urlPath: '/icon.svg', headers: { Cookie: cookieHeader } });
+    assert.equal(svgRes.status, 200);
+    assert.match(String(svgRes.headers['content-type'] || ''), /image\/svg\+xml/i);
+    assert.match(svgRes.text, /<svg/i);
+
+    const icoRes = await rawRequest({ port: info.port, urlPath: '/favicon.ico', headers: { Cookie: cookieHeader } });
+    assert.equal(icoRes.status, 200);
+    assert.match(String(icoRes.headers['content-type'] || ''), /image\/x-icon/i);
 
     // 5. Missing CSRF / Cross-Origin / Cross-Site -> 403
     assert.equal(

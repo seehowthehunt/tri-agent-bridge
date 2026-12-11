@@ -35,6 +35,8 @@ const STATIC_FILES = new Map([
   ['/index.html', { file: 'index.html', mime: 'text/html; charset=utf-8' }],
   ['/styles.css', { file: 'styles.css', mime: 'text/css; charset=utf-8' }],
   ['/app.js', { file: 'app.js', mime: 'application/javascript; charset=utf-8' }],
+  ['/icon.svg', { file: 'icon.svg', mime: 'image/svg+xml; charset=utf-8' }],
+  ['/favicon.ico', { file: 'favicon.ico', mime: 'image/x-icon' }],
 ]);
 
 function safeEqual(a, b) {
