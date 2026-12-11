@@ -157,7 +157,7 @@ node scripts/install.mjs --revoke-bridge-messaging --project "<你的项目目�
 ## 常见问题
 
 **Claude 发不出消息，提示无法核实调用方会话**
-检查 `~/.claude.json` 里 `tri-agent-bridge` 的启动命令。Windows 下必须**直接**用 `node.exe` 启动，不能被包一层 `cmd /c`（某些配置同步工具会自动加上，导致父进程变成 `cmd.exe` 而校验失败）。改回直接调用 `node.exe` 并重启 Claude 即可。在 Claude 里让 AI 运行一次 `bridge_doctor`，它会直接帮你检查 `launch_check` 这一项。
+检查 `~/.claude.json` 里 `tri-agent-bridge` 的启动命令。推荐直接用 `node.exe` 启动；在 Windows 上也安全兼容单层严格的 `System32\cmd.exe /c "<node.exe>" "<mcp.mjs>" <...argv>` 包装（仅接受普通 `/c`，要求与当前进程的 `node.exe`、`mcp.mjs` 及 `argv` 一致且无命令连接符），其他任何包装（如 `powershell`、`bash`、`npx`、`cmd /k`、`cmd /d /s /c`、多层嵌套或带 `&`/`|`/`&&`）一律拒绝。在 Claude 里运行 `bridge_doctor` 可查看 `endpoints.claude_desktop.launch_check`（注意：`launch_check` 是对 `~/.claude.json` 的静态检查，运行时仍会核验实际进程路径与启动时间）。
 
 **重启 Codex 后暂时搜不到 Codex 会话**
 Codex Desktop 的 MCP 进程按需启动。打开 Codex 里的任意对话，先让它运行一次桥工具（如 `bridge_doctor`）登记管道，然后再试 `list_codex_chats` 即可。

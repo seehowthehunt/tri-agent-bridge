@@ -8,10 +8,12 @@ import test from 'node:test';
 import {
   buildClaudePeerContent,
   discoverClaudeSessions,
+  parseAndVerifyCmdWrapperCommandLine,
   readClaudeSessionHistory,
   resolveClaudeCaller,
   sendToClaudeSession,
 } from '../server/claude-transport.mjs';
+import { checkLiveRegistration } from '../server/reply-observation.mjs';
 import { canonicalLocalSocket } from '../server/local-socket.mjs';
 
 function makeTestPipe(tag) {
@@ -142,19 +144,26 @@ test('claude-transport: omits from-mode="bypass" by default, emits only when ver
   }
 });
 
-test('claude-transport: resolveClaudeCaller permits verified 1-hop System32\\cmd.exe MCP wrapper and rejects arbitrary shells', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tri-bridge-claude-cmd-'));
+test('claude-transport: resolveClaudeCaller & checkLiveRegistration permit exact 1-hop System32\\cmd.exe wrapper and reject all bypasses', () => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tri-bridge-claude-cmd-')));
   const registryDir = path.join(dir, 'sessions');
   fs.mkdirSync(registryDir, { recursive: true });
   try {
     const claudePid = process.pid;
     const cmdPid = claudePid + 99999;
+    const unregisteredPid = claudePid + 88888;
     const pipePath = makeTestPipe('claude-cmd');
     const canon = canonicalLocalSocket(pipePath);
     const token = crypto.randomBytes(16).toString('hex');
     const sessionId = 'claude-sess-cmd-1';
     const pidDomain = process.platform === 'win32' ? `win32:${os.hostname().toLowerCase()}` : 'darwin';
-    const procStart = '133900000000000000';
+    const claudeStart = '133900000000000000';
+    const cmdStart = '133900000000005000';
+    const nodeStart = '133900000000009000';
+
+    const expectedExecPath = 'C:\\Program Files\\nodejs\\node.exe';
+    const expectedScriptPath = 'C:\\Users\\demo\\.gemini\\config\\plugins\\tri-agent-bridge\\server\\mcp.mjs';
+    const expectedArgs = ['--host', 'claude'];
 
     fs.writeFileSync(
       path.join(registryDir, `${claudePid}.json`),
@@ -165,7 +174,7 @@ test('claude-transport: resolveClaudeCaller permits verified 1-hop System32\\cmd
         cwd: dir,
         status: 'idle',
         entrypoint: 'claude-desktop',
-        procStart,
+        procStart: claudeStart,
         pidDomain,
         messagingSocketPath: pipePath,
       }),
@@ -174,77 +183,235 @@ test('claude-transport: resolveClaudeCaller permits verified 1-hop System32\\cmd
     const keyHash = crypto.createHash('sha256').update(canon).digest('hex');
     fs.writeFileSync(
       path.join(registryDir, `${claudePid}.${keyHash}.key`),
-      JSON.stringify({ peerToken: token, procStartFt: procStart, pidDomain }),
+      JSON.stringify({ peerToken: token, procStartFt: claudeStart, pidDomain }),
       'utf8',
     );
 
-    // 1. Verified 1-hop System32\cmd.exe launching tri-agent-bridge/server/mcp.mjs -> resolves cleanly!
-    const ok = resolveClaudeCaller({
+    const baseOpts = {
       registryDir,
       parentPid: cmdPid,
       socketPath: pipePath,
       skipProcessCheck: true,
       platform: 'win32',
       windowsDir: 'C:\\Windows',
-      inspectParentProcess: () => ({
-        parentPid: claudePid,
-        executablePath: 'C:\\Windows\\System32\\cmd.exe',
-        commandLine: 'cmd.exe /c "F:\\code ide\\Node.js\\node.exe" C:/Users/demo/.gemini/config/plugins/tri-agent-bridge/server/mcp.mjs --host claude',
-        creationFileTimeUtc: '133900000000005000',
-      }),
+      expectedExecPath,
+      expectedScriptPath,
+      expectedArgs,
+      selfStartTime: nodeStart,
+    };
+
+    const validCmdLine =
+      'cmd.exe /c "C:\\Program Files\\nodejs\\node.exe" C:/Users/demo/.gemini/config/plugins/tri-agent-bridge/server/mcp.mjs --host claude';
+    const validParentInfo = {
+      pid: cmdPid,
+      parentPid: claudePid,
+      executablePath: 'C:\\Windows\\System32\\cmd.exe',
+      commandLine: validCmdLine,
+      creationFileTimeUtc: cmdStart,
+    };
+
+    // 1a. Positive: Exact-match 1-hop System32\cmd.exe wrapper resolves cleanly & pins cmdWrapper
+    const ok = resolveClaudeCaller({
+      ...baseOpts,
+      inspectParentProcess: () => validParentInfo,
     });
     assert.equal(ok?.session_id, sessionId);
+    assert.equal(ok?.cmdWrapper?.pid, cmdPid);
+    assert.equal(ok?.cmdWrapper?.creationFileTimeUtc, cmdStart);
 
-    // 2. Non-cmd.exe intermediate process (e.g. bash.exe) -> strictly rejected
-    const badExe = resolveClaudeCaller({
-      registryDir,
-      parentPid: cmdPid,
-      socketPath: pipePath,
-      skipProcessCheck: true,
-      platform: 'win32',
-      windowsDir: 'C:\\Windows',
+    // 1b. Positive: Standard cmd /c single outer-quote wrapping with mixed case & slashes
+    const outerQuotedLine =
+      '"C:\\WINDOWS\\system32\\CMD.EXE" /C ""C:/Program Files/nodejs/NODE.EXE" "C:/Users/demo/.gemini/config/plugins/tri-agent-bridge/server/MCP.MJS" --host claude"';
+    const okOuter = resolveClaudeCaller({
+      ...baseOpts,
+      inspectParentProcess: () => ({ ...validParentInfo, commandLine: outerQuotedLine }),
+    });
+    assert.equal(okOuter?.session_id, sessionId);
+
+    // 1c. Positive: checkLiveRegistration re-verifies wrapped Claude endpoint when cmd.exe is intact
+    assert.doesNotThrow(() =>
+      checkLiveRegistration(
+        {
+          registryDir,
+          platform: 'win32',
+          windowsDir: 'C:\\Windows',
+          expectedExecPath,
+          expectedScriptPath,
+          expectedArgs,
+          selfStartTime: nodeStart,
+          inspectParentProcess: (pid) => (pid === cmdPid ? validParentInfo : null),
+        },
+        ok,
+        { id: sessionId, cwd: dir },
+      ),
+    );
+
+    // 2. Negative: Extra token in command line -> REJECTED
+    const extraToken = resolveClaudeCaller({
+      ...baseOpts,
       inspectParentProcess: () => ({
-        parentPid: claudePid,
-        executablePath: 'C:\\Program Files\\Git\\usr\\bin\\bash.exe',
-        commandLine: 'bash -c "node tri-agent-bridge/server/mcp.mjs --host claude"',
-        creationFileTimeUtc: '133900000000005000',
+        ...validParentInfo,
+        commandLine: `${validCmdLine} --extra`,
       }),
     });
-    assert.equal(badExe, null);
+    assert.equal(extraToken, null);
 
-    // 3. System32\cmd.exe running an unrelated command -> strictly rejected
-    const badCmdLine = resolveClaudeCaller({
-      registryDir,
-      parentPid: cmdPid,
-      socketPath: pipePath,
-      skipProcessCheck: true,
-      platform: 'win32',
-      windowsDir: 'C:\\Windows',
+    // 3. Negative: Shell chaining / metacharacters (&&, &, |, ;, %) -> REJECTED
+    for (const maliciousLine of [
+      `${validCmdLine} && calc.exe`,
+      `${validCmdLine} & whoami`,
+      `${validCmdLine} | findstr x`,
+      `${validCmdLine}; evil.exe`,
+      'cmd.exe /c "%COMSPEC%" /c "C:\\Program Files\\nodejs\\node.exe" C:\\Users\\demo\\.gemini\\config\\plugins\\tri-agent-bridge\\server\\mcp.mjs --host claude',
+    ]) {
+      const check = parseAndVerifyCmdWrapperCommandLine(maliciousLine, {
+        windowsDir: 'C:\\Windows',
+        expectedExecPath,
+        expectedScriptPath,
+        expectedArgs,
+      });
+      assert.equal(check.ok, false, `Expected rejection for: ${maliciousLine}`);
+      const res = resolveClaudeCaller({
+        ...baseOpts,
+        inspectParentProcess: () => ({ ...validParentInfo, commandLine: maliciousLine }),
+      });
+      assert.equal(res, null);
+    }
+
+    // 4. Negative: Different script path, different node.exe (including bare "node"), /k, or /d /s /c -> REJECTED
+    for (const wrongTarget of [
+      'cmd.exe /c "C:\\Program Files\\nodejs\\node.exe" C:\\evil\\tri-agent-bridge\\server\\mcp.mjs --host claude',
+      'cmd.exe /c "C:\\Program Files\\nodejs\\node.exe" C:\\Users\\demo\\.gemini\\config\\plugins\\tri-agent-bridge\\server\\other.mjs --host claude',
+      'cmd.exe /c "C:\\evil\\node.exe" C:\\Users\\demo\\.gemini\\config\\plugins\\tri-agent-bridge\\server\\mcp.mjs --host claude',
+      'cmd.exe /c node C:\\Users\\demo\\.gemini\\config\\plugins\\tri-agent-bridge\\server\\mcp.mjs --host claude',
+      'cmd.exe /k "C:\\Program Files\\nodejs\\node.exe" C:\\Users\\demo\\.gemini\\config\\plugins\\tri-agent-bridge\\server\\mcp.mjs --host claude',
+      'cmd.exe /d /s /c "C:\\Program Files\\nodejs\\node.exe" C:\\Users\\demo\\.gemini\\config\\plugins\\tri-agent-bridge\\server\\mcp.mjs --host claude',
+    ]) {
+      const res = resolveClaudeCaller({
+        ...baseOpts,
+        inspectParentProcess: () => ({ ...validParentInfo, commandLine: wrongTarget }),
+      });
+      assert.equal(res, null, `Expected rejection for: ${wrongTarget}`);
+    }
+
+    // 5. Negative: cmd.exe image NOT in kernel System32 (or other intermediate shells like powershell/bash/npx) -> REJECTED
+    for (const badExePath of [
+      'C:\\Temp\\cmd.exe',
+      'C:\\Windows\\SysWOW64\\cmd.exe',
+      'C:\\Program Files\\Git\\usr\\bin\\bash.exe',
+      'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+    ]) {
+      const res = resolveClaudeCaller({
+        ...baseOpts,
+        inspectParentProcess: () => ({ ...validParentInfo, executablePath: badExePath }),
+      });
+      assert.equal(res, null, `Expected rejection for executablePath: ${badExePath}`);
+    }
+
+    // 6. Negative: Grandparent PID is NOT a registered live Claude session -> REJECTED
+    const badGrandparent = resolveClaudeCaller({
+      ...baseOpts,
+      inspectParentProcess: () => ({ ...validParentInfo, parentPid: unregisteredPid }),
+    });
+    assert.equal(badGrandparent, null);
+
+    // 7. Negative: Two-level nesting (Claude -> outer cmd.exe -> inner cmd.exe -> node.exe) -> REJECTED
+    const outerCmdPid = claudePid + 77777;
+    const twoHops = resolveClaudeCaller({
+      ...baseOpts,
+      inspectParentProcess: (pid) => {
+        if (pid === cmdPid) {
+          return { ...validParentInfo, parentPid: outerCmdPid };
+        }
+        if (pid === outerCmdPid) {
+          return {
+            pid: outerCmdPid,
+            parentPid: claudePid,
+            executablePath: 'C:\\Windows\\System32\\cmd.exe',
+            commandLine: `cmd.exe /c ${validCmdLine}`,
+            creationFileTimeUtc: '133900000000002000',
+          };
+        }
+        return null;
+      },
+    });
+    assert.equal(twoHops, null);
+
+    const nestedCmdLine = resolveClaudeCaller({
+      ...baseOpts,
       inspectParentProcess: () => ({
-        parentPid: claudePid,
-        executablePath: 'C:\\Windows\\System32\\cmd.exe',
-        commandLine: 'cmd.exe /c whoami',
-        creationFileTimeUtc: '133900000000005000',
+        ...validParentInfo,
+        commandLine: `cmd.exe /c cmd.exe /c "C:\\Program Files\\nodejs\\node.exe" ${expectedScriptPath} --host claude`,
       }),
     });
-    assert.equal(badCmdLine, null);
+    assert.equal(nestedCmdLine, null);
 
-    // 4. cmd.exe created BEFORE grandparent Claude process (PID reuse spoofing) -> strictly rejected
-    const staleStart = resolveClaudeCaller({
-      registryDir,
-      parentPid: cmdPid,
-      socketPath: pipePath,
-      skipProcessCheck: true,
-      platform: 'win32',
-      windowsDir: 'C:\\Windows',
-      inspectParentProcess: () => ({
-        parentPid: claudePid,
-        executablePath: 'C:\\Windows\\System32\\cmd.exe',
-        commandLine: 'cmd.exe /c node tri-agent-bridge/server/mcp.mjs --host claude',
-        creationFileTimeUtc: '133800000000000000',
-      }),
+    // 8. Negative: PID reuse / invalid start-time chain on cmd.exe -> REJECTED
+    // 8a. cmd.exe started BEFORE grandparent Claude (stale PID reuse)
+    const predatesClaude = resolveClaudeCaller({
+      ...baseOpts,
+      inspectParentProcess: () => ({ ...validParentInfo, creationFileTimeUtc: '133800000000000000' }),
     });
-    assert.equal(staleStart, null);
+    assert.equal(predatesClaude, null);
+
+    // 8b. cmd.exe started AFTER current node.exe (PID reused after node launched!)
+    const postdatesNode = resolveClaudeCaller({
+      ...baseOpts,
+      inspectParentProcess: () => ({ ...validParentInfo, creationFileTimeUtc: '133900000000099999' }),
+    });
+    assert.equal(postdatesNode, null);
+
+    // 8c. Missing/non-numeric cmd.exe start time OR missing selfStartTime -> fails closed
+    const missingStart = resolveClaudeCaller({
+      ...baseOpts,
+      inspectParentProcess: () => ({ ...validParentInfo, creationFileTimeUtc: '' }),
+    });
+    assert.equal(missingStart, null);
+
+    const missingSelfStart = resolveClaudeCaller({
+      ...baseOpts,
+      selfStartTime: null,
+      inspectParentProcess: () => validParentInfo,
+    });
+    assert.equal(missingSelfStart, null);
+
+    // 8d. checkLiveRegistration rejects when cmd.exe PID was reused (creationFileTimeUtc changed) or vanished
+    assert.throws(
+      () =>
+        checkLiveRegistration(
+          {
+            registryDir,
+            platform: 'win32',
+            windowsDir: 'C:\\Windows',
+            expectedExecPath,
+            expectedScriptPath,
+            expectedArgs,
+            selfStartTime: nodeStart,
+            inspectParentProcess: () => ({ ...validParentInfo, creationFileTimeUtc: '133900000000008000' }),
+          },
+          ok,
+          { id: sessionId, cwd: dir },
+        ),
+      /Reply evidence unavailable/i,
+    );
+    assert.throws(
+      () =>
+        checkLiveRegistration(
+          {
+            registryDir,
+            platform: 'win32',
+            windowsDir: 'C:\\Windows',
+            expectedExecPath,
+            expectedScriptPath,
+            expectedArgs,
+            selfStartTime: nodeStart,
+            inspectParentProcess: () => null,
+          },
+          ok,
+          { id: sessionId, cwd: dir },
+        ),
+      /Reply evidence unavailable/i,
+    );
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

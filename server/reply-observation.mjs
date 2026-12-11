@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { assertClaudeCmdWrapperLive } from './claude-transport.mjs';
 import { locateSenderRollout } from './sender-evidence.mjs';
 
 /**
@@ -137,6 +138,7 @@ export function checkLiveRegistration(config, endpoint, expected) {
   if (!endpoint || !Number.isSafeInteger(endpoint.pid) || endpoint.pid <= 0) unavailable();
   const dir =
     config.registryDir || path.join(config.env?.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'sessions');
+  let verifiedRow = null;
   withFile(path.join(dir, `${endpoint.pid}.json`), (fd, size) => {
     if (size < 1 || size > 16384) unavailable();
     const row = JSON.parse(readBytes(fd, size, 0).toString('utf8'));
@@ -155,7 +157,24 @@ export function checkLiveRegistration(config, endpoint, expected) {
     ) {
       unavailable();
     }
+    verifiedRow = row;
   });
+
+  if (endpoint.cmdWrapper) {
+    try {
+      assertClaudeCmdWrapperLive(endpoint.cmdWrapper, verifiedRow, {
+        platform: config.platform ?? process.platform,
+        windowsDir: config.windowsDir ?? null,
+        inspectParentProcess: config.inspectParentProcess ?? null,
+        expectedExecPath: config.expectedExecPath ?? process.execPath,
+        expectedScriptPath: config.expectedScriptPath,
+        expectedArgs: config.expectedArgs ?? process.argv.slice(2),
+        selfStartTime: config.selfStartTime,
+      });
+    } catch {
+      unavailable();
+    }
+  }
 }
 
 function boundary(fd, offset) {

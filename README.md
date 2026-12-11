@@ -157,7 +157,7 @@ This only allows pure messaging and discovery tools (`send_to_*`, `bridge_comple
 ## Troubleshooting
 
 **Claude cannot send messages ("Cannot verify calling Claude Code session")**
-Check how `tri-agent-bridge` is launched in `~/.claude.json`. On Windows it must launch **`node.exe` directly** — never wrapped in `cmd /c` (some config sync tools automatically wrap stdio servers in `cmd /c`, which breaks direct parent-PID verification). Change it back to direct `node.exe` and restart Claude Desktop. You can also run `bridge_doctor` inside Claude to check `endpoints.claude_desktop.launch_check`.
+Check how `tri-agent-bridge` is launched in `~/.claude.json`. Direct `node.exe` launch is recommended; on Windows, a strictly verified single-hop `System32\cmd.exe /c "<node.exe>" "<mcp.mjs>" <...argv>` wrapper (plain `/c` only, matching the running process's exact `node.exe`, `mcp.mjs`, and `argv`, with no shell operators) is also supported, while any other wrapper (`powershell`, `bash`, `npx`, `cmd /k`, `cmd /d /s /c`, nested shells, or chained commands) is rejected. Run `bridge_doctor` inside Claude to inspect `endpoints.claude_desktop.launch_check` (note: `launch_check` is a static check of `~/.claude.json`; runtime verification still checks the live process paths and start times).
 
 **Codex is not listed right after restarting Codex Desktop**
 Codex Desktop spawns MCP servers on demand. Open a chat in Codex and run any bridge tool once (for example, `bridge_doctor`) to register the active desktop pipe, then retry `list_codex_chats`.

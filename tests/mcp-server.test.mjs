@@ -184,28 +184,8 @@ test('MCP server: strict role detection (M6), rejects forged caller args/raw (H1
   assert.equal(openOutsideHandoff.result.isError, true);
   assert.match(openOutsideHandoff.result.structuredContent.error, /outside the caller workspace/i);
 
-  // H1: Unrecognized Claude caller is refused, and bridge_doctor detects cmd /c wrappers in ~/.claude.json
-  const claudeJsonWrapped = path.join(dir, 'claude-wrapped.json');
-  fs.writeFileSync(
-    claudeJsonWrapped,
-    JSON.stringify({
-      mcpServers: {
-        'tri-agent-bridge': {
-          command: 'cmd',
-          args: ['/c', 'node.exe', 'C:\\path\\server\\mcp.mjs', '--host', 'claude'],
-        },
-      },
-    }),
-    'utf8',
-  );
-  const wrappedCheck = inspectClaudeMcpLaunchConfig({ claudeJsonPath: claudeJsonWrapped });
-  assert.equal(wrappedCheck.checked, true);
-  assert.equal(wrappedCheck.found, true);
-  assert.equal(wrappedCheck.wrapped_in_cmd, true);
-  assert.deepEqual(wrappedCheck.locations, ['global']);
-  assert.match(wrappedCheck.warning, /cmd \/c/i);
-  assert.match(wrappedCheck.hint, /node\.exe/i);
-
+  // H1: Unrecognized Claude caller is refused, and bridge_doctor classifies launch_check into 3 states:
+  // (1) direct -> ok, (2) compliant cmd /c -> ok + notice, (3) other wrapper -> error
   const claudeJsonDirect = path.join(dir, 'claude-direct.json');
   fs.writeFileSync(
     claudeJsonDirect,
@@ -219,16 +199,62 @@ test('MCP server: strict role detection (M6), rejects forged caller args/raw (H1
     }),
     'utf8',
   );
-  const directCheck = inspectClaudeMcpLaunchConfig({ claudeJsonPath: claudeJsonDirect });
+  const directCheck = inspectClaudeMcpLaunchConfig({ claudeJsonPath: claudeJsonDirect, windowsDir: 'C:\\Windows' });
   assert.equal(directCheck.checked, true);
   assert.equal(directCheck.found, true);
+  assert.equal(directCheck.status, 'ok');
+  assert.equal(directCheck.mode, 'direct');
   assert.equal(directCheck.wrapped_in_cmd, false);
-  assert.equal(directCheck.warning, null);
+  assert.equal(directCheck.notice, null);
+  assert.equal(directCheck.error, null);
 
+  const claudeJsonCompliantCmd = path.join(dir, 'claude-compliant-cmd.json');
+  fs.writeFileSync(
+    claudeJsonCompliantCmd,
+    JSON.stringify({
+      mcpServers: {
+        'tri-agent-bridge': {
+          command: 'cmd',
+          args: ['/c', 'C:\\Program Files\\nodejs\\node.exe', 'C:\\path\\server\\mcp.mjs', '--host', 'claude'],
+        },
+      },
+    }),
+    'utf8',
+  );
+  const compliantCheck = inspectClaudeMcpLaunchConfig({ claudeJsonPath: claudeJsonCompliantCmd, windowsDir: 'C:\\Windows' });
+  assert.equal(compliantCheck.checked, true);
+  assert.equal(compliantCheck.found, true);
+  assert.equal(compliantCheck.status, 'ok');
+  assert.equal(compliantCheck.mode, 'cmd_wrapper');
+  assert.equal(compliantCheck.wrapped_in_cmd, true);
+  assert.deepEqual(compliantCheck.locations, ['global']);
+  assert.match(compliantCheck.notice, /cmd \/c/i);
+  assert.equal(compliantCheck.error, null);
+
+  // Non-compliant wrappers must all report status: 'error'
+  for (const [tag, entry] of [
+    ['chaining', { command: 'cmd', args: ['/c', 'C:\\Program Files\\nodejs\\node.exe', 'C:\\path\\server\\mcp.mjs', '--host', 'claude', '&&', 'whoami'] }],
+    ['slash-k', { command: 'cmd', args: ['/k', 'C:\\Program Files\\nodejs\\node.exe', 'C:\\path\\server\\mcp.mjs', '--host', 'claude'] }],
+    ['slash-d-s-c', { command: 'cmd', args: ['/d', '/s', '/c', 'C:\\Program Files\\nodejs\\node.exe', 'C:\\path\\server\\mcp.mjs', '--host', 'claude'] }],
+    ['bare-node', { command: 'cmd', args: ['/c', 'node', 'C:\\path\\server\\mcp.mjs', '--host', 'claude'] }],
+    ['non-sys32', { command: 'C:\\Temp\\cmd.exe', args: ['/c', 'C:\\Program Files\\nodejs\\node.exe', 'C:\\path\\server\\mcp.mjs', '--host', 'claude'] }],
+    ['powershell', { command: 'powershell.exe', args: ['-Command', 'node C:\\path\\server\\mcp.mjs --host claude'] }],
+    ['nested-cmd', { command: 'cmd', args: ['/c', 'cmd', '/c', 'C:\\Program Files\\nodejs\\node.exe', 'C:\\path\\server\\mcp.mjs', '--host', 'claude'] }],
+  ]) {
+    const p = path.join(dir, `claude-bad-${tag}.json`);
+    fs.writeFileSync(p, JSON.stringify({ mcpServers: { 'tri-agent-bridge': entry } }), 'utf8');
+    const res = inspectClaudeMcpLaunchConfig({ claudeJsonPath: p, windowsDir: 'C:\\Windows' });
+    assert.equal(res.status, 'error', `Expected error for ${tag}`);
+    assert.equal(res.mode, 'unsupported_wrapper', `Expected unsupported_wrapper for ${tag}`);
+    assert.ok(res.error, `Expected error text for ${tag}`);
+  }
+
+  const claudeJsonBad = path.join(dir, 'claude-bad-chaining.json');
   const { server: claudeServer } = createTriBridgeServer({
     hostRole: 'claude',
     stateDir: path.join(dir, 'state-c'),
-    claudeJsonPath: claudeJsonWrapped,
+    claudeJsonPath: claudeJsonBad,
+    windowsDir: 'C:\\Windows',
     policyGate: createProjectGate({ CODEX_CLAUDE_BRIDGE_PROJECT_POLICY: policyPath }),
     deliveryStorePath: path.join(dir, 'state-c', 'deliveries-c.json'),
     resolveClaudeCaller: () => null,
@@ -243,13 +269,42 @@ test('MCP server: strict role detection (M6), rejects forged caller args/raw (H1
   assert.equal(unverifiedClaude.result.isError, true);
   assert.match(unverifiedClaude.result.structuredContent.error, /Cannot verify calling Claude Code session/i);
 
-  const claudeDoc = await callMcp(claudeServer, 'tools/call', {
+  const claudeDocBad = await callMcp(claudeServer, 'tools/call', {
     name: 'bridge_doctor',
     arguments: {},
   });
-  assert.equal(claudeDoc.result.isError, false);
-  assert.equal(claudeDoc.result.structuredContent.endpoints.claude_desktop.launch_check.wrapped_in_cmd, true);
-  assert.ok(claudeDoc.result.structuredContent.warnings.some((w) => /cmd \/c/i.test(w)));
+  assert.equal(claudeDocBad.result.isError, false);
+  assert.equal(claudeDocBad.result.structuredContent.endpoints.claude_desktop.launch_check.status, 'error');
+  assert.ok(claudeDocBad.result.structuredContent.warnings.some((w) => /unsupported wrapper/i.test(w)));
+
+  // Compliant cmd /c with verified caller -> bridge_doctor reports status: 'ok', mode: 'cmd_wrapper', notice present, zero warnings
+  const { server: claudeServerOk } = createTriBridgeServer({
+    hostRole: 'claude',
+    stateDir: path.join(dir, 'state-c-ok'),
+    claudeJsonPath: claudeJsonCompliantCmd,
+    windowsDir: 'C:\\Windows',
+    policyGate: createProjectGate({ CODEX_CLAUDE_BRIDGE_PROJECT_POLICY: policyPath }),
+    deliveryStorePath: path.join(dir, 'state-c-ok', 'deliveries-c-ok.json'),
+    resolveClaudeCaller: () => ({
+      session_id: 'claude-ok-1',
+      pid: process.pid,
+      cwd: projA,
+      entrypoint: 'claude-desktop',
+      socketPath: '\\\\.\\pipe\\claude-ok',
+    }),
+    inspectCodexStatus: async () => ({ desktop_pipe_ready: false, live_desktop_hosts: 0 }),
+    pingAntigravityInbox: async () => ({ available: false }),
+    discoverClaudeSessions: () => [],
+  });
+  const claudeDocOk = await callMcp(claudeServerOk, 'tools/call', {
+    name: 'bridge_doctor',
+    arguments: {},
+  });
+  assert.equal(claudeDocOk.result.isError, false);
+  assert.equal(claudeDocOk.result.structuredContent.endpoints.claude_desktop.launch_check.status, 'ok');
+  assert.equal(claudeDocOk.result.structuredContent.endpoints.claude_desktop.launch_check.mode, 'cmd_wrapper');
+  assert.match(claudeDocOk.result.structuredContent.endpoints.claude_desktop.launch_check.notice, /cmd \/c/i);
+  assert.deepEqual(claudeDocOk.result.structuredContent.warnings, []);
 
   fs.rmSync(dir, { recursive: true, force: true });
 });

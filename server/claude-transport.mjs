@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { connect } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { canonicalLocalSocket } from './local-socket.mjs';
 import { readJsonlTail, resolveKernelWindowsDirectory } from './file-utils.mjs';
@@ -23,6 +24,20 @@ const MAX_CONNECTION_MS = 10_000;
 const CLAUDE_PEER_TAG = 'cross-session-message';
 export const CLAUDE_ENTRYPOINTS = new Set(['claude-desktop', 'cli', 'sdk-cli', 'claude-vscode']);
 const RESOLVED_SESSION = Symbol('resolvedClaudeSession');
+const DEFAULT_MCP_SCRIPT_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'mcp.mjs');
+const FORBIDDEN_CMD_METACHARS_RE = /[&|;<>^%\r\n\0]/;
+const NUMERIC_FILETIME_RE = /^[0-9]+$/;
+
+function resolveKernelPowerShellPath(windowsDir = resolveKernelWindowsDirectory()) {
+  if (!windowsDir) return null;
+  const candidate = path.win32.join(windowsDir, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  try {
+    if (fs.statSync(candidate).isFile()) return candidate;
+  } catch {
+    // fallback below only when running in synthetic non-Windows test fixtures
+  }
+  return null;
+}
 
 /**
  * Build Claude native inbox XML frame.
@@ -105,10 +120,11 @@ export function assertClaudeProcessIdentity(
     throw new Error('Claude session belongs to a different process namespace or has invalid metadata.');
   }
 
+  const psExe = platform === 'win32' ? resolveKernelPowerShellPath() || 'powershell.exe' : null;
   const result =
     platform === 'win32'
       ? spawn(
-          'powershell.exe',
+          psExe,
           [
             '-NoLogo',
             '-NoProfile',
@@ -245,19 +261,176 @@ export function resolveClaudeSession(
   };
 }
 
-const cachedWinParentInfo = new Map();
+const pinnedCmdWrapperStartByPid = new Map();
+const verifiedCmdWrapperCache = new Map();
+let cachedSelfStartFileTimeUtc = null;
 
-function inspectWindowsParentProcess(pid, { spawn = spawnSync } = {}) {
+function normalizeWinPath(rawPath) {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) return '';
+  let s = rawPath.trim();
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) s = s.slice(1, -1).trim();
+  if (!s) return '';
+  const unified = s.replace(/\//g, '\\');
+  try {
+    if (path.win32.isAbsolute(unified) && fs.existsSync(unified)) {
+      return fs.realpathSync.native(unified).replace(/\//g, '\\').toLowerCase();
+    }
+  } catch {
+    // fall back to lexical win32 resolution
+  }
+  return path.win32.resolve(unified).replace(/\//g, '\\').toLowerCase();
+}
+
+function sameNormalizedWinPath(a, b) {
+  const na = normalizeWinPath(a);
+  const nb = normalizeWinPath(b);
+  return Boolean(na && nb && na === nb);
+}
+
+function normalizeArgToken(token) {
+  if (typeof token !== 'string') return '';
+  let s = token.trim();
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) s = s.slice(1, -1);
+  if (/^[a-zA-Z]:[\\/]/.test(s) || s.startsWith('\\\\')) {
+    return normalizeWinPath(s);
+  }
+  return s.toLowerCase();
+}
+
+function tokenizeStrictWindowsArgs(input) {
+  const tokens = [];
+  let current = '';
+  let inQuotes = false;
+  let hasToken = false;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      hasToken = true;
+      continue;
+    }
+    if (!inQuotes && (ch === ' ' || ch === '\t')) {
+      if (hasToken) {
+        tokens.push(current);
+        current = '';
+        hasToken = false;
+      }
+      continue;
+    }
+    current += ch;
+    hasToken = true;
+  }
+  if (inQuotes) return null; // unclosed quote
+  if (hasToken) tokens.push(current);
+  return tokens;
+}
+
+function splitFirstToken(str) {
+  const trimmed = str.trimStart();
+  if (!trimmed) return null;
+  let token = '';
+  let inQuotes = false;
+  let i = 0;
+  for (; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      continue;
+    }
+    if (!inQuotes && (ch === ' ' || ch === '\t')) break;
+    token += ch;
+  }
+  if (inQuotes || !token) return null;
+  return { token, rest: trimmed.slice(i).trimStart() };
+}
+
+function matchExpectedCommandTokens(tokens, { expectedExecPath, expectedScriptPath, expectedArgs }) {
+  if (!Array.isArray(tokens)) return false;
+  if (tokens.length !== 2 + expectedArgs.length) return false;
+  if (!sameNormalizedWinPath(tokens[0], expectedExecPath)) return false;
+  if (!sameNormalizedWinPath(tokens[1], expectedScriptPath)) return false;
+  for (let i = 0; i < expectedArgs.length; i++) {
+    if (normalizeArgToken(tokens[2 + i]) !== normalizeArgToken(String(expectedArgs[i]))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Strictly verify that a `cmd.exe` command line is an exact 1-hop `/c` invocation of
+ * `<expectedExecPath> <expectedScriptPath> <...expectedArgs>` with zero extra tokens
+ * and zero shell command separators / metacharacters (`&`, `|`, `;`, `<`, `>`, `^`, `%`).
+ */
+export function parseAndVerifyCmdWrapperCommandLine(
+  commandLine,
+  {
+    windowsDir = resolveKernelWindowsDirectory(),
+    expectedExecPath = process.execPath,
+    expectedScriptPath = DEFAULT_MCP_SCRIPT_PATH,
+    expectedArgs = process.argv.slice(2),
+  } = {},
+) {
+  if (typeof commandLine !== 'string' || !commandLine.trim()) return { ok: false, reason: 'empty_command_line' };
+  if (FORBIDDEN_CMD_METACHARS_RE.test(commandLine)) return { ok: false, reason: 'forbidden_metacharacters' };
+  if (!windowsDir || !expectedExecPath || !expectedScriptPath) return { ok: false, reason: 'missing_expected_paths' };
+
+  const first = splitFirstToken(commandLine);
+  if (!first) return { ok: false, reason: 'malformed_cmd_token' };
+  const expectedCmdExe = path.win32.resolve(windowsDir, 'System32', 'cmd.exe').toLowerCase();
+  const cmdTokenLower = first.token.trim().toLowerCase();
+  const validCmdToken =
+    cmdTokenLower === 'cmd' ||
+    cmdTokenLower === 'cmd.exe' ||
+    sameNormalizedWinPath(first.token, expectedCmdExe);
+  if (!validCmdToken) return { ok: false, reason: 'unexpected_cmd_token' };
+
+  const second = splitFirstToken(first.rest);
+  if (!second || second.token.toLowerCase() !== '/c') {
+    return { ok: false, reason: 'missing_or_invalid_slash_c' };
+  }
+
+  const remainder = second.rest.trim();
+  if (!remainder) return { ok: false, reason: 'empty_payload' };
+
+  const expected = {
+    expectedExecPath,
+    expectedScriptPath,
+    expectedArgs: Array.isArray(expectedArgs) ? expectedArgs : [],
+  };
+
+  // Try direct tokenization first (standard `cmd /c "F:\...\node.exe" "C:\...\mcp.mjs" --host claude`).
+  const directTokens = tokenizeStrictWindowsArgs(remainder);
+  if (matchExpectedCommandTokens(directTokens, expected)) {
+    return { ok: true, tokens: directTokens };
+  }
+
+  // Also allow standard `cmd /c` single outer-quote wrapping (e.g. `cmd /c ""F:\...\node.exe" "C:\...\mcp.mjs" --host claude"`).
+  if (remainder.startsWith('"') && remainder.endsWith('"') && remainder.length >= 2) {
+    const innerTokens = tokenizeStrictWindowsArgs(remainder.slice(1, -1));
+    if (matchExpectedCommandTokens(innerTokens, expected)) {
+      return { ok: true, tokens: innerTokens };
+    }
+  }
+
+  return { ok: false, reason: 'token_mismatch' };
+}
+
+export function inspectWindowsProcess(pid, { spawn = spawnSync, windowsDir = resolveKernelWindowsDirectory() } = {}) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  const psExe = resolveKernelPowerShellPath(windowsDir);
+  if (!psExe && spawn === spawnSync) return null;
   const res = spawn(
-    'powershell.exe',
+    psExe || 'powershell.exe',
     [
       '-NoLogo',
       '-NoProfile',
       '-NonInteractive',
       '-Command',
-      `$p = Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}" -ErrorAction Stop; ` +
-        `@{ ParentProcessId = $p.ParentProcessId; ExecutablePath = $p.ExecutablePath; CommandLine = $p.CommandLine; CreationFileTimeUtc = $p.CreationDate.ToUniversalTime().ToFileTimeUtc().ToString() } | ConvertTo-Json -Compress`,
+      `$p = Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}' -ErrorAction Stop; ` +
+        `if (-not $p) { exit 1 }; ` +
+        `$gp = Get-Process -Id ${pid} -ErrorAction Stop; ` +
+        `@{ ProcessId = $p.ProcessId; ParentProcessId = $p.ParentProcessId; ExecutablePath = $p.ExecutablePath; CommandLine = $p.CommandLine; CreationFileTimeUtc = $gp.StartTime.ToFileTimeUtc().ToString() } | ConvertTo-Json -Compress`,
     ],
     { encoding: 'utf8', windowsHide: true, timeout: 5000, maxBuffer: 32768 },
   );
@@ -265,35 +438,203 @@ function inspectWindowsParentProcess(pid, { spawn = spawnSync } = {}) {
   try {
     const parsed = JSON.parse(res.stdout.trim());
     return {
+      pid: Number(parsed.ProcessId ?? pid),
       parentPid: Number(parsed.ParentProcessId),
       executablePath: typeof parsed.ExecutablePath === 'string' ? parsed.ExecutablePath : '',
       commandLine: typeof parsed.CommandLine === 'string' ? parsed.CommandLine : '',
-      creationFileTimeUtc: typeof parsed.CreationFileTimeUtc === 'string' ? parsed.CreationFileTimeUtc : '',
+      creationFileTimeUtc: typeof parsed.CreationFileTimeUtc === 'string' ? parsed.CreationFileTimeUtc.trim() : '',
     };
   } catch {
     return null;
   }
 }
 
-function isVerifiedCmdMcpWrapper(parentInfo, { windowsDir = resolveKernelWindowsDirectory() } = {}) {
-  if (!parentInfo || !windowsDir) return false;
-  if (!Number.isSafeInteger(parentInfo.parentPid) || parentInfo.parentPid <= 0) return false;
-  const expectedCmd = path.win32.resolve(windowsDir, 'System32', 'cmd.exe').toLowerCase();
-  const actualExe = typeof parentInfo.executablePath === 'string' && parentInfo.executablePath.trim()
-    ? path.win32.resolve(parentInfo.executablePath.trim()).toLowerCase()
-    : '';
-  if (actualExe !== expectedCmd) return false;
-  const cmdLine = typeof parentInfo.commandLine === 'string' ? parentInfo.commandLine : '';
-  if (!/\s\/c\s/i.test(cmdLine)) return false;
-  if (!/tri-agent-bridge[\\/]+server[\\/]+mcp\.mjs/i.test(cmdLine)) return false;
-  return true;
+export function getWindowsProcessStartFileTimeUtc(
+  pid,
+  { spawn = spawnSync, windowsDir = resolveKernelWindowsDirectory() } = {},
+) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  if (!processIsAlive(pid)) return null;
+  const psExe = resolveKernelPowerShellPath(windowsDir);
+  if (!psExe && spawn === spawnSync) return null;
+  const res = spawn(
+    psExe || 'powershell.exe',
+    [
+      '-NoLogo',
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToFileTimeUtc().ToString()`,
+    ],
+    { encoding: 'utf8', windowsHide: true, timeout: 5000, maxBuffer: 16384 },
+  );
+  if (res.error || res.status !== 0 || typeof res.stdout !== 'string') return null;
+  const value = res.stdout.trim();
+  return NUMERIC_FILETIME_RE.test(value) ? value : null;
+}
+
+function getCurrentProcessStartFileTimeUtc({ platform = process.platform, windowsDir = resolveKernelWindowsDirectory() } = {}) {
+  if (platform !== 'win32') return null;
+  // Review fix #1: NEVER cache null on transient lookup failure; only cache verified numeric FILETIME.
+  if (cachedSelfStartFileTimeUtc) return cachedSelfStartFileTimeUtc;
+  const start = getWindowsProcessStartFileTimeUtc(process.pid, { windowsDir });
+  if (start) {
+    cachedSelfStartFileTimeUtc = start;
+    return start;
+  }
+  return null;
+}
+
+/**
+ * Pure verification of a single-hop Windows `System32\cmd.exe /c` wrapper process.
+ * Enforces ALL conditions fail-closed:
+ * 1. `executablePath` matches kernel-resolved `<SystemRoot>\System32\cmd.exe`
+ * 2. `commandLine` parses strictly to `/c <execPath> <mcp.mjs> <...argv>` (no extra tokens beyond argv, zero shell metachars)
+ * 3. `creationFileTimeUtc` and `selfStartTime` are BOTH present, numeric, monotonic
+ *    (`claude.procStart <= cmdStart <= selfStart`), and match any previously pinned start time (anti-PID-reuse).
+ * 4. `parentPid` matches the registered Claude Code session PID (strictly 1 hop).
+ */
+export function verifyClaudeCmdWrapperProcess(
+  wrapperInfo,
+  {
+    claudeRecord = null,
+    windowsDir = resolveKernelWindowsDirectory(),
+    expectedExecPath = process.execPath,
+    expectedScriptPath = DEFAULT_MCP_SCRIPT_PATH,
+    expectedArgs = process.argv.slice(2),
+    selfStartTime = null,
+    expectedCreationFileTimeUtc = null,
+  } = {},
+) {
+  if (!wrapperInfo || typeof wrapperInfo !== 'object' || !windowsDir) return { ok: false, reason: 'missing_info' };
+  if (!Number.isSafeInteger(wrapperInfo.parentPid) || wrapperInfo.parentPid <= 0) {
+    return { ok: false, reason: 'invalid_grandparent_pid' };
+  }
+  const expectedCmdExe = path.win32.resolve(windowsDir, 'System32', 'cmd.exe').toLowerCase();
+  const actualExe =
+    typeof wrapperInfo.executablePath === 'string' && wrapperInfo.executablePath.trim()
+      ? normalizeWinPath(wrapperInfo.executablePath)
+      : '';
+  if (actualExe !== expectedCmdExe) return { ok: false, reason: 'non_system32_cmd' };
+
+  const cmdCheck = parseAndVerifyCmdWrapperCommandLine(wrapperInfo.commandLine, {
+    windowsDir,
+    expectedExecPath,
+    expectedScriptPath,
+    expectedArgs,
+  });
+  if (!cmdCheck.ok) return { ok: false, reason: cmdCheck.reason };
+
+  const cmdStart = typeof wrapperInfo.creationFileTimeUtc === 'string' ? wrapperInfo.creationFileTimeUtc.trim() : '';
+  if (!NUMERIC_FILETIME_RE.test(cmdStart)) {
+    return { ok: false, reason: 'missing_cmd_start_time' };
+  }
+  if (expectedCreationFileTimeUtc && cmdStart !== expectedCreationFileTimeUtc) {
+    return { ok: false, reason: 'cmd_pid_reused' };
+  }
+  // Review fix #1: Fail closed if current node.exe start time is unavailable (never silently skip upper bound).
+  if (typeof selfStartTime !== 'string' || !NUMERIC_FILETIME_RE.test(selfStartTime)) {
+    return { ok: false, reason: 'missing_self_start_time' };
+  }
+  if (BigInt(cmdStart) > BigInt(selfStartTime)) {
+    return { ok: false, reason: 'cmd_started_after_node' };
+  }
+  if (claudeRecord) {
+    if (wrapperInfo.parentPid !== claudeRecord.pid) {
+      return { ok: false, reason: 'grandparent_pid_mismatch' };
+    }
+    const claudeStart = typeof claudeRecord.procStart === 'string' ? claudeRecord.procStart.trim() : '';
+    if (!NUMERIC_FILETIME_RE.test(claudeStart)) {
+      return { ok: false, reason: 'invalid_claude_start_time' };
+    }
+    if (BigInt(cmdStart) < BigInt(claudeStart)) {
+      return { ok: false, reason: 'cmd_predates_claude' };
+    }
+  }
+  return { ok: true, actualExe, creationFileTimeUtc: cmdStart };
+}
+
+function inspectOrRecheckLiveCmdWrapper(
+  cmdPid,
+  { windowsDir, inspectParentProcess = null, getProcessStartTime = null } = {},
+) {
+  if (typeof inspectParentProcess === 'function') {
+    return inspectParentProcess(cmdPid);
+  }
+  // Review fix #2: On cache hit for an already-verified cmd.exe wrapper, perform a lightweight
+  // live start-time check (Get-Process only, no CIM/WMI). If the PID vanished or its start time
+  // changed (PID reuse), evict immediately and fail closed.
+  const cached = verifiedCmdWrapperCache.get(cmdPid);
+  if (cached) {
+    const liveStart =
+      typeof getProcessStartTime === 'function'
+        ? getProcessStartTime(cmdPid)
+        : getWindowsProcessStartFileTimeUtc(cmdPid, { windowsDir });
+    if (!liveStart || liveStart !== cached.creationFileTimeUtc) {
+      verifiedCmdWrapperCache.delete(cmdPid);
+      return liveStart ? { ...cached, creationFileTimeUtc: liveStart } : null;
+    }
+    return cached;
+  }
+  return inspectWindowsProcess(cmdPid, { windowsDir });
+}
+
+/**
+ * Live re-verification of a `cmd.exe` wrapper attached to a resolved Claude caller endpoint.
+ * Called by `checkLiveRegistration` during tracked reply / completion rechecks.
+ */
+export function assertClaudeCmdWrapperLive(
+  cmdWrapper,
+  claudeRecord,
+  {
+    platform = process.platform,
+    windowsDir = null,
+    inspectParentProcess = null,
+    getProcessStartTime = null,
+    expectedExecPath = process.execPath,
+    expectedScriptPath = DEFAULT_MCP_SCRIPT_PATH,
+    expectedArgs = process.argv.slice(2),
+    selfStartTime = undefined,
+  } = {},
+) {
+  if (platform !== 'win32') {
+    throw new Error('cmd.exe wrapper verification is only valid on Windows.');
+  }
+  if (!cmdWrapper || !Number.isSafeInteger(cmdWrapper.pid) || cmdWrapper.pid <= 0) {
+    throw new Error('Invalid cmd.exe wrapper metadata.');
+  }
+  const effectiveWinDir = windowsDir || resolveKernelWindowsDirectory();
+  const liveInfo = inspectOrRecheckLiveCmdWrapper(cmdWrapper.pid, {
+    windowsDir: effectiveWinDir,
+    inspectParentProcess,
+    getProcessStartTime,
+  });
+  const effectiveSelfStart =
+    selfStartTime !== undefined
+      ? selfStartTime
+      : getCurrentProcessStartFileTimeUtc({ platform, windowsDir: effectiveWinDir });
+  const check = verifyClaudeCmdWrapperProcess(liveInfo, {
+    claudeRecord,
+    windowsDir: effectiveWinDir,
+    expectedExecPath,
+    expectedScriptPath,
+    expectedArgs,
+    selfStartTime: effectiveSelfStart,
+    expectedCreationFileTimeUtc: cmdWrapper.creationFileTimeUtc,
+  });
+  if (!check.ok) {
+    throw new Error(`Claude cmd.exe wrapper verification failed (${check.reason}).`);
+  }
 }
 
 /**
  * Identify the calling Claude Code session from direct parent PID & exported socket.
- * On Windows, if an external sync tool wrapped the MCP command in `cmd /c`, allows strictly
- * 1 verified hop through `<SystemRoot>\System32\cmd.exe` whose command line launches
- * `tri-agent-bridge/server/mcp.mjs` and whose grandparent matches the live Claude session.
+ * On Windows, if Claude Desktop or an external config sync wrapped the MCP command in `cmd /c`,
+ * allows strictly 1 verified hop through kernel-resolved `<SystemRoot>\System32\cmd.exe`
+ * whose command line strictly matches `/c <execPath> <mcp.mjs> <...argv>` (no shell metacharacters,
+ * no extra tokens beyond process.argv), whose start time satisfies `claude.procStart <= cmdStart <= nodeStart`
+ * (fail-closed if any timestamp is missing and pinned against PID reuse), and whose grandparent passes
+ * Claude session verification.
  */
 export function resolveClaudeCaller({
   registryDir,
@@ -302,7 +643,12 @@ export function resolveClaudeCaller({
   skipProcessCheck = false,
   platform = process.platform,
   inspectParentProcess = null,
+  getProcessStartTime = null,
   windowsDir = null,
+  expectedExecPath = process.execPath,
+  expectedScriptPath = DEFAULT_MCP_SCRIPT_PATH,
+  expectedArgs = process.argv.slice(2),
+  selfStartTime = undefined,
 } = {}) {
   let directory;
   try {
@@ -319,38 +665,64 @@ export function resolveClaudeCaller({
     records.filter((rec) => rec.pid === pid && (!ownSocket || canonicalLocalSocket(rec.messagingSocketPath) === ownSocket));
 
   let matches = findByPid(parentPid);
+  let verifiedCmdWrapper = null;
+
   if (matches.length !== 1 && platform === 'win32') {
-    let parentInfo;
-    if (typeof inspectParentProcess === 'function') {
-      parentInfo = inspectParentProcess(parentPid);
-    } else {
-      if (!cachedWinParentInfo.has(parentPid)) {
-        cachedWinParentInfo.set(parentPid, inspectWindowsParentProcess(parentPid));
-      }
-      parentInfo = cachedWinParentInfo.get(parentPid);
-    }
     const effectiveWinDir = windowsDir || resolveKernelWindowsDirectory();
-    if (isVerifiedCmdMcpWrapper(parentInfo, { windowsDir: effectiveWinDir })) {
-      const gpMatches = findByPid(parentInfo.parentPid).filter((rec) => {
-        if (
-          typeof parentInfo.creationFileTimeUtc === 'string' &&
-          /^[0-9]+$/.test(parentInfo.creationFileTimeUtc) &&
-          typeof rec.procStart === 'string' &&
-          /^[0-9]+$/.test(rec.procStart)
-        ) {
-          return BigInt(parentInfo.creationFileTimeUtc) >= BigInt(rec.procStart);
+    const parentInfo = inspectOrRecheckLiveCmdWrapper(parentPid, {
+      windowsDir: effectiveWinDir,
+      inspectParentProcess,
+      getProcessStartTime,
+    });
+
+    const effectiveSelfStart =
+      selfStartTime !== undefined
+        ? selfStartTime
+        : getCurrentProcessStartFileTimeUtc({ platform, windowsDir: effectiveWinDir });
+
+    const pinnedStart = typeof inspectParentProcess === 'function' ? null : pinnedCmdWrapperStartByPid.get(parentPid) || null;
+
+    if (parentInfo && Number.isSafeInteger(parentInfo.parentPid) && parentInfo.parentPid > 0) {
+      const gpCandidates = findByPid(parentInfo.parentPid);
+      if (gpCandidates.length === 1) {
+        const check = verifyClaudeCmdWrapperProcess(parentInfo, {
+          claudeRecord: gpCandidates[0],
+          windowsDir: effectiveWinDir,
+          expectedExecPath,
+          expectedScriptPath,
+          expectedArgs,
+          selfStartTime: effectiveSelfStart,
+          expectedCreationFileTimeUtc: pinnedStart,
+        });
+        if (check.ok) {
+          if (typeof inspectParentProcess !== 'function') {
+            if (!pinnedStart) pinnedCmdWrapperStartByPid.set(parentPid, check.creationFileTimeUtc);
+            verifiedCmdWrapperCache.set(parentPid, Object.freeze({ ...parentInfo, creationFileTimeUtc: check.creationFileTimeUtc }));
+          }
+          matches = gpCandidates;
+          verifiedCmdWrapper = Object.freeze({
+            pid: parentPid,
+            parentPid: parentInfo.parentPid,
+            executablePath: check.actualExe,
+            commandLine: parentInfo.commandLine,
+            creationFileTimeUtc: check.creationFileTimeUtc,
+          });
         }
-        return true;
-      });
-      if (gpMatches.length === 1) {
-        matches = gpMatches;
       }
     }
   }
 
   if (matches.length !== 1) return null;
   try {
-    return resolveClaudeSession(matches[0].sessionId, { registryDir: directory, skipProcessCheck });
+    const resolved = resolveClaudeSession(matches[0].sessionId, { registryDir: directory, skipProcessCheck });
+    if (verifiedCmdWrapper) {
+      return {
+        ...resolved,
+        [RESOLVED_SESSION]: resolved[RESOLVED_SESSION],
+        cmdWrapper: verifiedCmdWrapper,
+      };
+    }
+    return resolved;
   } catch {
     return null;
   }

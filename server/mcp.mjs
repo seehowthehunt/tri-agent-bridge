@@ -10,7 +10,7 @@ import { DeliveryStore, validateMessageId } from './delivery-store.mjs';
 import { HandoffStore } from './handoff.mjs';
 import { buildClaudeInnerBody, buildPeerEnvelope, normalizeReplyExpected } from './peer-envelope.mjs';
 import { codexSenderEvidence } from './sender-evidence.mjs';
-import { ensurePrivateStateDir, getStateDir } from './file-utils.mjs';
+import { ensurePrivateStateDir, getStateDir, resolveKernelWindowsDirectory } from './file-utils.mjs';
 import * as completionStore from './completion-store.mjs';
 import * as cardTickets from './card-tickets.mjs';
 import * as replyObs from './reply-observation.mjs';
@@ -61,55 +61,130 @@ const VALID_HOSTS = new Set(['claude', 'codex', 'antigravity']);
 const UUID_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const PREPARED_SEND_TTL_MS = 10 * 60 * 1000;
 const MAX_CLAUDE_JSON_BYTES = 10 * 1024 * 1024;
+const FORBIDDEN_LAUNCH_METACHARS_RE = /[&|;<>^%\r\n\0]/;
 
-function isCmdWrappedEntry(entry) {
-  if (!entry || typeof entry !== 'object') return false;
+function isNodeCommandToken(cmd) {
+  if (typeof cmd !== 'string' || !cmd.trim()) return false;
+  const trimmed = cmd.trim();
+  const base = path.win32.basename(trimmed.replace(/\//g, '\\')).toLowerCase();
+  return base === 'node' || base === 'node.exe';
+}
+
+function isBridgeMcpScriptToken(arg) {
+  if (typeof arg !== 'string' || !arg.trim()) return false;
+  const normalized = arg.trim().replace(/\//g, '\\').toLowerCase();
+  return /(^|\\)server\\mcp\.mjs$/.test(normalized);
+}
+
+function areValidBridgeTrailingArgs(restArgs) {
+  if (restArgs.length === 0) return true;
+  if (restArgs.length === 2 && restArgs[0] === '--host' && VALID_HOSTS.has(String(restArgs[1]).toLowerCase())) {
+    return true;
+  }
+  return false;
+}
+
+function isAllowedCmdCommandToken(cmd, windowsDir) {
+  const trimmed = cmd.trim();
+  const lower = trimmed.toLowerCase();
+  if (lower === 'cmd' || lower === 'cmd.exe') return true;
+  if (!windowsDir) return false;
+  const expected = path.win32.resolve(windowsDir, 'System32', 'cmd.exe').toLowerCase();
+  const normalized = path.win32.resolve(trimmed.replace(/\//g, '\\')).toLowerCase();
+  return normalized === expected;
+}
+
+function classifyClaudeMcpLaunchEntry(entry, { windowsDir = null } = {}) {
+  if (!entry || typeof entry !== 'object') return { mode: 'unsupported_wrapper', reason: 'malformed_entry' };
   const cmd = typeof entry.command === 'string' ? entry.command.trim() : '';
   const args = Array.isArray(entry.args) ? entry.args.map((a) => String(a)) : [];
-  if (!cmd) return false;
-  const base = path.win32.basename(cmd).toLowerCase();
-  if (base === 'cmd' || base === 'cmd.exe') return true;
-  if (/^cmd(\.exe)?$/i.test(cmd)) return true;
-  if (args.length > 0 && /^\/[ck]$/i.test(args[0].trim()) && base.includes('cmd')) return true;
-  return false;
+  if (!cmd) return { mode: 'unsupported_wrapper', reason: 'missing_command' };
+  if (FORBIDDEN_LAUNCH_METACHARS_RE.test(cmd) || args.some((a) => FORBIDDEN_LAUNCH_METACHARS_RE.test(a))) {
+    return { mode: 'unsupported_wrapper', reason: 'shell_metacharacters' };
+  }
+
+  // Case 1: Direct node(.exe) launch
+  if (isNodeCommandToken(cmd)) {
+    if (args.length >= 1 && isBridgeMcpScriptToken(args[0]) && areValidBridgeTrailingArgs(args.slice(1))) {
+      return { mode: 'direct', reason: null };
+    }
+    return { mode: 'unsupported_wrapper', reason: 'unexpected_direct_args' };
+  }
+
+  // Case 2: Compliant single-hop System32\cmd.exe /c wrapper (must use absolute node.exe + absolute mcp.mjs, matching resolveClaudeCaller)
+  if (isAllowedCmdCommandToken(cmd, windowsDir)) {
+    if (
+      args.length >= 3 &&
+      args[0].trim().toLowerCase() === '/c' &&
+      path.win32.isAbsolute(args[1].trim().replace(/\//g, '\\')) &&
+      isNodeCommandToken(args[1]) &&
+      path.win32.isAbsolute(args[2].trim().replace(/\//g, '\\')) &&
+      isBridgeMcpScriptToken(args[2]) &&
+      areValidBridgeTrailingArgs(args.slice(3))
+    ) {
+      return { mode: 'cmd_wrapper', reason: null };
+    }
+    return { mode: 'unsupported_wrapper', reason: 'non_compliant_cmd_wrapper' };
+  }
+
+  // Case 3: Any other wrapper (powershell, bash, npx, custom .bat/.cmd, non-System32 cmd.exe, etc.)
+  return { mode: 'unsupported_wrapper', reason: 'unsupported_command_wrapper' };
 }
 
 /**
  * Read-only diagnostic check for Claude Desktop's `~/.claude.json` launch command.
- * Warns if `tri-agent-bridge` is wrapped in `cmd /c` (e.g., by external sync tools on Windows),
- * which inserts an intermediate `cmd.exe` parent process and breaks direct-parent-PID verification.
+ * Classifies `tri-agent-bridge` MCP entries into 3 states:
+ * 1. Direct `node.exe` launch -> `status: "ok"`, `mode: "direct"`
+ * 2. Compliant single-hop `cmd /c` wrapper -> `status: "ok"`, `mode: "cmd_wrapper"` (with notice/hint)
+ * 3. Any other wrapper or shell chaining -> `status: "error"`, `mode: "unsupported_wrapper"`
  */
-export function inspectClaudeMcpLaunchConfig({ homeDir = null, claudeJsonPath = null } = {}) {
+export function inspectClaudeMcpLaunchConfig({ homeDir = null, claudeJsonPath = null, windowsDir = null } = {}) {
   const targetPath = claudeJsonPath
     ? path.resolve(claudeJsonPath)
     : path.join(homeDir ? path.resolve(homeDir) : os.homedir(), '.claude.json');
+  const unchecked = {
+    checked: false,
+    found: false,
+    status: 'unchecked',
+    mode: 'unknown',
+    wrapped_in_cmd: false,
+    locations: [],
+    notice: null,
+    warning: null,
+    error: null,
+    hint: null,
+  };
   let stat;
   try {
     stat = fs.lstatSync(targetPath);
   } catch {
-    return { checked: false, found: false, wrapped_in_cmd: false, locations: [], warning: null, hint: null };
+    return unchecked;
   }
   if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_CLAUDE_JSON_BYTES) {
-    return { checked: false, found: false, wrapped_in_cmd: false, locations: [], warning: null, hint: null };
+    return unchecked;
   }
   let parsed;
   try {
     parsed = JSON.parse(fs.readFileSync(targetPath, 'utf8'));
   } catch {
-    return { checked: false, found: false, wrapped_in_cmd: false, locations: [], warning: null, hint: null };
+    return unchecked;
   }
   if (!parsed || typeof parsed !== 'object') {
-    return { checked: true, found: false, wrapped_in_cmd: false, locations: [], warning: null, hint: null };
+    return { ...unchecked, checked: true, status: 'ok', mode: 'not_configured' };
   }
 
+  const effectiveWinDir = windowsDir || (process.platform === 'win32' ? resolveKernelWindowsDirectory() : 'C:\\Windows');
   let found = false;
-  const wrappedLocations = [];
+  const cmdWrappedLocations = [];
+  const unsupportedLocations = [];
   const inspectMap = (map, scopeLabel) => {
     if (!map || typeof map !== 'object') return;
     const entry = map['tri-agent-bridge'];
     if (!entry || typeof entry !== 'object') return;
     found = true;
-    if (isCmdWrappedEntry(entry)) wrappedLocations.push(scopeLabel);
+    const verdict = classifyClaudeMcpLaunchEntry(entry, { windowsDir: effectiveWinDir });
+    if (verdict.mode === 'cmd_wrapper') cmdWrappedLocations.push(scopeLabel);
+    else if (verdict.mode === 'unsupported_wrapper') unsupportedLocations.push(scopeLabel);
   };
 
   inspectMap(parsed.mcpServers, 'global');
@@ -121,18 +196,54 @@ export function inspectClaudeMcpLaunchConfig({ homeDir = null, claudeJsonPath = 
     }
   }
 
-  const wrapped = wrappedLocations.length > 0;
+  if (!found) {
+    return { ...unchecked, checked: true, status: 'ok', mode: 'not_configured' };
+  }
+
+  if (unsupportedLocations.length > 0) {
+    const errMsg =
+      'Claude MCP entry for tri-agent-bridge uses an unsupported wrapper or shell syntax, which breaks caller verification.';
+    return {
+      checked: true,
+      found: true,
+      status: 'error',
+      mode: 'unsupported_wrapper',
+      wrapped_in_cmd: cmdWrappedLocations.length > 0,
+      locations: unsupportedLocations,
+      notice: null,
+      warning: errMsg,
+      error: errMsg,
+      hint: 'Back up ~/.claude.json, change tri-agent-bridge to launch node.exe directly (or a compliant single-hop System32\\cmd.exe /c <abs node.exe> <abs mcp.mjs> --host claude wrapper — plain /c only, not /d /s /c or /k, and no shell operators), and restart Claude Desktop.',
+    };
+  }
+
+  if (cmdWrappedLocations.length > 0) {
+    return {
+      checked: true,
+      found: true,
+      status: 'ok',
+      mode: 'cmd_wrapper',
+      wrapped_in_cmd: true,
+      locations: cmdWrappedLocations,
+      notice:
+        'Static ~/.claude.json check: compliant single-hop cmd /c wrapper (plain /c only; /d /s /c is rejected). Runtime verification still checks the actual System32\\cmd.exe image, process.execPath, mcp.mjs path, argv, and process start times, so status "ok" here does not guarantee runtime acceptance if paths differ.',
+      warning: null,
+      error: null,
+      hint: 'No action required unless you prefer removing the extra cmd.exe hop by pointing ~/.claude.json directly at node.exe.',
+    };
+  }
+
   return {
     checked: true,
-    found,
-    wrapped_in_cmd: wrapped,
-    locations: wrappedLocations,
-    warning: wrapped
-      ? 'Claude MCP entry for tri-agent-bridge is wrapped with cmd /c (verified 1-hop System32\\cmd.exe fallback is active, though direct node.exe launch is still recommended).'
-      : null,
-    hint: wrapped
-      ? 'Direct node.exe launch (without cmd /c) avoids spawning an extra cmd.exe hop; verified 1-hop System32\\cmd.exe wrapping is tolerated if re-introduced by sync tools such as CC Switch.'
-      : null,
+    found: true,
+    status: 'ok',
+    mode: 'direct',
+    wrapped_in_cmd: false,
+    locations: [],
+    notice: null,
+    warning: null,
+    error: null,
+    hint: null,
   };
 }
 
@@ -1894,16 +2005,17 @@ export function createTriBridgeServer(options = {}) {
       const claudeLaunchCheck = inspectClaudeMcpLaunchConfig({
         homeDir: options.homeDir || null,
         claudeJsonPath: options.claudeJsonPath || null,
+        windowsDir: options.windowsDir || null,
       });
       const [codexStatus, agyStatus] = await Promise.all([
         deps.inspectCodexStatus({ stateDir, env, checkDaemon: Boolean(args.check_codex_daemon) }),
         deps.pingAntigravityInbox({ stateDir, endpoint: deps.agyEndpoint }),
       ]);
       const warnings = [];
-      if (claudeLaunchCheck.warning) warnings.push(claudeLaunchCheck.warning);
+      if (claudeLaunchCheck.error) warnings.push(claudeLaunchCheck.error);
       if (hostRole === 'claude' && caller.fromTrust !== 'verified') {
         warnings.push(
-          'Claude caller could not be verified from direct parent PID + messaging socket. Launch tri-agent-bridge directly via node.exe (no cmd /c wrapper) from an active Claude Desktop/CLI session.',
+          'Claude caller could not be verified from parent PID + messaging socket. Launch tri-agent-bridge directly via node.exe (or a compliant single-hop System32\\cmd.exe /c wrapper) from an active Claude Desktop/CLI session.',
         );
       }
       return {
