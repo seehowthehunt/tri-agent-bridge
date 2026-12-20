@@ -26,8 +26,11 @@ const DESKTOP_SOURCES = Object.freeze(['exec', 'vscode']);
 
 export const BRIDGE_SERVER_NAMES = Object.freeze(['tri-agent-bridge', 'tri-agent-bridge_tri-agent-bridge']);
 
-const unavailable = () => {
-  throw new Error('Reply evidence unavailable for this receipt.');
+const unavailable = (reason = 'unavailable') => {
+  const err = new Error('Reply evidence unavailable for this receipt.');
+  err.code = 'REPLY_EVIDENCE_UNAVAILABLE';
+  err.reason = reason;
+  throw err;
 };
 const samePath = (a, b) =>
   typeof a === 'string' && typeof b === 'string' && path.isAbsolute(a) && path.normalize(a).toLowerCase() === path.normalize(b).toLowerCase();
@@ -194,12 +197,18 @@ export function prepareScopedObservation(env, route, peers, endpoint = null, hos
     !validPeers(peers) ||
     route.from.kind === route.to.kind ||
     route[route.from.kind === 'codex' ? 'from' : 'to'].id !== peers.codex.id ||
-    route[route.from.kind === 'claude' ? 'from' : 'to'].id !== peers.claude.id ||
-    (route.to.kind === 'claude' &&
-      (endpoint?.entrypoint !== 'claude-desktop' || endpointSessionId !== peers.claude.id || !samePath(endpoint.cwd, peers.claude.cwd))) ||
-    (route.to.kind === 'codex' && host?.threadId !== route.to.id)
+    route[route.from.kind === 'claude' ? 'from' : 'to'].id !== peers.claude.id
   ) {
-    unavailable();
+    unavailable('invalid_peers');
+  }
+  if (
+    route.to.kind === 'claude' &&
+    (endpoint?.entrypoint !== 'claude-desktop' || endpointSessionId !== peers.claude.id || !samePath(endpoint.cwd, peers.claude.cwd))
+  ) {
+    unavailable('endpoint_mismatch');
+  }
+  if (route.to.kind === 'codex' && host?.threadId !== route.to.id) {
+    unavailable('host_unresolved');
   }
   const kind = route.to.kind;
   const file = kind === 'claude' ? claudeTranscript(env, peers.claude.id, peers.claude.cwd) : locateSenderRollout(peers.codex.id, env);

@@ -330,7 +330,7 @@ export function createTriBridgeServer(options = {}) {
     agyEndpoint: options.antigravityEndpoint || null,
     claudeRegistryDir: options.claudeRegistryDir || null,
     claudeConfigDir: options.claudeConfigDir || null,
-    codexHome: options.codexHome || env.CODEX_HOME || null,
+    codexHome: options.codexHome || env.CODEX_HOME || path.join(options.homeDir || os.homedir(), '.codex'),
   };
 
   function effectiveEnv() {
@@ -617,6 +617,7 @@ export function createTriBridgeServer(options = {}) {
         limit: args.limit || 30,
         includeDaemon: Boolean(args.include_daemon),
         stateDir,
+        codexHome: deps.codexHome,
         env,
         signal: ctx.signal,
       });

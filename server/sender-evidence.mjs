@@ -150,21 +150,34 @@ function currentTurn(fd, size, firstRecord, threadId) {
   let hasContext = false;
   let pendingSettings = null;
   let refreshSettings = null;
+  let sawPreRefreshContext = false;
   let contextsAgree = true;
   let started = null;
 
   for (const { type, payload: q } of tailRecords(fd, size, firstRecord)) {
     if (started) {
-      if (
-        type !== 'event_msg' ||
-        q?.type !== 'thread_settings_applied' ||
-        q.thread_id !== threadId ||
-        !isDeepStrictEqual(q.thread_settings, refreshSettings)
-      ) {
-        return { ended: true };
+      if (type === 'event_msg' && q?.type === 'thread_settings_applied') {
+        if (q.thread_id !== threadId || !isDeepStrictEqual(q.thread_settings, refreshSettings)) {
+          return { ended: true };
+        }
+        return { active: started.turn_id, context };
       }
-      return { active: started.turn_id, context };
+      // Mid-turn same-settings refresh in a non-first turn (e.g. context compaction):
+      // Permit ONLY when this turn already had an earlier pre-refresh turn_context for the exact same
+      // turn_id whose security keys & sandbox_policy match the refreshed turn_context and refreshSettings.
+      if (
+        sawPreRefreshContext &&
+        contextsAgree &&
+        !pendingSettings &&
+        context?.turn_id !== undefined &&
+        context.turn_id === started.turn_id &&
+        firstTurnSettingsAgree(refreshSettings, context)
+      ) {
+        return { active: started.turn_id, context };
+      }
+      return { ended: true };
     }
+    const wasPendingSettings = Boolean(pendingSettings);
     if (pendingSettings) {
       if (
         type !== 'turn_context' ||
@@ -186,6 +199,9 @@ function currentTurn(fd, size, firstRecord, threadId) {
         !isDeepStrictEqual(q?.sandbox_policy, context?.sandbox_policy)
       ) {
         contextsAgree = false;
+      }
+      if (refreshSettings && !wasPendingSettings) {
+        sawPreRefreshContext = true;
       }
     }
     if (type !== 'event_msg') continue;

@@ -8,9 +8,11 @@ import test from 'node:test';
 import {
   encodePipeFrame,
   extractCodexThreadIdFromMeta,
+  findLatestRolloutThreadId,
   listDesktopCodexThreads,
   publishCodexDesktopHost,
   readCodexRolloutTail,
+  resolveCodexDesktopHost,
   resolveCodexThreadCwd,
   sendDesktopCodexMessage,
   sendToCodexChat,
@@ -112,6 +114,7 @@ test('codex-transport: desktop pipe roundtrip, pre-write recheck, and 0.4.2 firs
                       text: JSON.stringify({
                         threads: [
                           { id: '01950000-0000-7000-8000-000000000001', title: 'Demo Thread', cwd: dir, status: 'idle' },
+                          { id: '01950000-0000-7000-8000-000000000002', title: 'Sibling Unregistered Thread', cwd: dir, status: 'idle' },
                         ],
                       }),
                     },
@@ -135,6 +138,36 @@ test('codex-transport: desktop pipe roundtrip, pre-write recheck, and 0.4.2 firs
     const listed = await listDesktopCodexThreads({ stateDir: dir, limit: 10 });
     assert.equal(listed.ok, true);
     assert.equal(listed.threads[0].thread_id, tid);
+
+    // Regression: resolveCodexDesktopHost resolves both registered tid AND unregistered sibling thread on the same pipe
+    const siblingTid = '01950000-0000-7000-8000-000000000002';
+    const resolvedSelf = await resolveCodexDesktopHost(tid, { stateDir: dir, env: {} });
+    assert.deepEqual(resolvedSelf, { pipePath, threadId: tid });
+    const resolvedSibling = await resolveCodexDesktopHost(siblingTid, { stateDir: dir, env: {} });
+    assert.deepEqual(resolvedSibling, { pipePath, threadId: siblingTid });
+    const resolvedMissing = await resolveCodexDesktopHost('01950000-0000-7000-8000-000000000999', { stateDir: dir, env: {} });
+    assert.equal(resolvedMissing, null);
+
+    // Zero-warmup across Codex restart: new live pipe with threadId="" carries forward last-known threadId
+    const restartStateDir = path.join(dir, 'restart-state');
+    publishCodexDesktopHost({ stateDir: restartStateDir, pipePath: makeTestPipe('dead-old-codex'), threadId: tid });
+    const carried = publishCodexDesktopHost({ stateDir: restartStateDir, pipePath, threadId: '' });
+    assert.equal(carried.threadId, tid);
+
+    // Zero-warmup on fresh empty host.threadId via rollout UUID fallback AND via resolveCodexThreadCwd(targetTid)
+    const freshStateDir = path.join(dir, 'fresh-state');
+    publishCodexDesktopHost({ stateDir: freshStateDir, pipePath, threadId: '' });
+    const freshCwd = await resolveCodexThreadCwd(siblingTid, { stateDir: freshStateDir, liveOnly: true });
+    assert.equal(freshCwd, dir);
+
+    const rolloutCodexHome = path.join(dir, 'rollout-codex-home');
+    const rolloutDayDir = path.join(rolloutCodexHome, 'sessions', '2026', '12', '17');
+    fs.mkdirSync(rolloutDayDir, { recursive: true });
+    fs.writeFileSync(path.join(rolloutDayDir, `rollout-2026-12-17T01-00-00-${siblingTid}.jsonl`), '{}\n', 'utf8');
+    assert.equal(findLatestRolloutThreadId(rolloutCodexHome), siblingTid);
+    const listedZeroWarmup = await listDesktopCodexThreads({ stateDir: freshStateDir, codexHome: rolloutCodexHome, limit: 10 });
+    assert.equal(listedZeroWarmup?.ok, true);
+    assert.equal(listedZeroWarmup.threads.length, 2);
 
     // Pre-write recheck blocks send BEFORE writing bytes (M3)
     const beforeCount = receivedCalls.length;
@@ -228,6 +261,169 @@ test('codex-transport: live desktop pipe with empty threadId returns CODEX_THREA
     assert.match(listed?.error || '', /bridge_doctor/i);
   } finally {
     await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('sender-evidence: permits non-first-turn mid-turn compaction with identical settings and rejects ended/aborted/changed/unbaselined turns', () => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tri-bridge-compaction-')));
+  try {
+    const codexHome = path.join(dir, 'codex-home');
+    const tid = '01950000-0000-7000-8000-000000000077';
+    const otherTid = '01950000-0000-7000-8000-000000000088';
+    const prevTurnId = '01950000-0000-7000-8000-000000000101';
+    const currTurnId = '01950000-0000-7000-8000-000000000102';
+    const createdMs = parseInt(tid.replaceAll('-', '').slice(0, 12), 16);
+    const d = new Date(createdMs);
+    const sessDir = path.join(
+      codexHome,
+      'sessions',
+      String(d.getFullYear()),
+      String(d.getMonth() + 1).padStart(2, '0'),
+      String(d.getDate()).padStart(2, '0'),
+    );
+    fs.mkdirSync(sessDir, { recursive: true });
+    const rolloutFile = path.join(sessDir, `rollout-2025-${tid}.jsonl`);
+
+    const fullSettings = {
+      cwd: dir,
+      approval_policy: 'on-request',
+      approvals_reviewer: 'user',
+      permission_profile: { type: 'managed' },
+      sandbox_policy: { type: 'workspace-write' },
+    };
+    // Mirrors real Codex thread_settings_applied after compaction (omits sandbox_policy)
+    const refreshSettings = {
+      cwd: dir,
+      approval_policy: 'on-request',
+      approvals_reviewer: 'user',
+      permission_profile: { type: 'managed' },
+    };
+
+    const sessionMeta = {
+      type: 'session_meta',
+      payload: { id: tid, cwd: dir, originator: 'Codex Desktop', source: 'vscode' },
+    };
+    const writeRollout = (events) => {
+      fs.writeFileSync(rolloutFile, [sessionMeta, ...events].map((e) => JSON.stringify(e)).join('\n') + '\n', 'utf8');
+    };
+    const checkEvidence = () =>
+      codexSenderEvidence({
+        metadata: { 'x-codex-turn-metadata': JSON.stringify({ thread_id: tid, turn_id: currTurnId }) },
+        threadId: tid,
+        env: { CODEX_HOME: codexHome },
+        projectCwd: dir,
+      });
+
+    // 1. Positive: Non-first turn with mid-turn compaction + identical settings (exact 2026-12-14 sequence)
+    writeRollout([
+      { type: 'event_msg', payload: { type: 'task_complete', turn_id: prevTurnId } },
+      { type: 'event_msg', payload: { type: 'task_started', turn_id: currTurnId } },
+      { type: 'turn_context', payload: { turn_id: currTurnId, ...fullSettings } },
+      { type: 'compacted', payload: { message: 'context compacted' } },
+      { type: 'turn_context', payload: { turn_id: currTurnId, ...fullSettings } },
+      { type: 'event_msg', payload: { type: 'thread_settings_applied', thread_id: tid, thread_settings: refreshSettings } },
+    ]);
+    const ok1 = checkEvidence();
+    assert.equal(ok1.mode, 'prompting');
+    assert.equal(ok1.isCurrent(), true);
+
+    // 2. Positive: Two compactions within the same non-first turn
+    writeRollout([
+      { type: 'event_msg', payload: { type: 'task_complete', turn_id: prevTurnId } },
+      { type: 'event_msg', payload: { type: 'task_started', turn_id: currTurnId } },
+      { type: 'turn_context', payload: { turn_id: currTurnId, ...fullSettings } },
+      { type: 'compacted', payload: { message: 'compaction 1' } },
+      { type: 'turn_context', payload: { turn_id: currTurnId, ...fullSettings } },
+      { type: 'event_msg', payload: { type: 'thread_settings_applied', thread_id: tid, thread_settings: refreshSettings } },
+      { type: 'compacted', payload: { message: 'compaction 2' } },
+      { type: 'turn_context', payload: { turn_id: currTurnId, ...fullSettings } },
+      { type: 'event_msg', payload: { type: 'thread_settings_applied', thread_id: tid, thread_settings: refreshSettings } },
+    ]);
+    const ok2 = checkEvidence();
+    assert.equal(ok2.mode, 'prompting');
+    assert.equal(ok2.isCurrent(), true);
+
+    // 3. Negative: Current turn actually ended after compaction -> REJECTED
+    writeRollout([
+      { type: 'event_msg', payload: { type: 'task_complete', turn_id: prevTurnId } },
+      { type: 'event_msg', payload: { type: 'task_started', turn_id: currTurnId } },
+      { type: 'turn_context', payload: { turn_id: currTurnId, ...fullSettings } },
+      { type: 'compacted', payload: { message: 'context compacted' } },
+      { type: 'turn_context', payload: { turn_id: currTurnId, ...fullSettings } },
+      { type: 'event_msg', payload: { type: 'thread_settings_applied', thread_id: tid, thread_settings: refreshSettings } },
+      { type: 'event_msg', payload: { type: 'task_complete', turn_id: currTurnId } },
+    ]);
+    assert.throws(checkEvidence, (err) => err?.code === 'SENDER_MODE_UNVERIFIED' && err?.reason === 'turn_inactive');
+
+    // 4. Negative: Current turn aborted -> REJECTED
+    writeRollout([
+      { type: 'event_msg', payload: { type: 'task_complete', turn_id: prevTurnId } },
+      { type: 'event_msg', payload: { type: 'task_started', turn_id: currTurnId } },
+      { type: 'turn_context', payload: { turn_id: currTurnId, ...fullSettings } },
+      { type: 'compacted', payload: { message: 'context compacted' } },
+      { type: 'turn_context', payload: { turn_id: currTurnId, ...fullSettings } },
+      { type: 'event_msg', payload: { type: 'thread_settings_applied', thread_id: tid, thread_settings: refreshSettings } },
+      { type: 'event_msg', payload: { type: 'turn_aborted', turn_id: currTurnId } },
+    ]);
+    assert.throws(checkEvidence, (err) => err?.code === 'SENDER_MODE_UNVERIFIED' && err?.reason === 'turn_inactive');
+
+    // 5. Negative: Cross-thread thread_settings_applied -> REJECTED
+    writeRollout([
+      { type: 'event_msg', payload: { type: 'task_complete', turn_id: prevTurnId } },
+      { type: 'event_msg', payload: { type: 'task_started', turn_id: currTurnId } },
+      { type: 'turn_context', payload: { turn_id: currTurnId, ...fullSettings } },
+      { type: 'compacted', payload: { message: 'context compacted' } },
+      { type: 'turn_context', payload: { turn_id: currTurnId, ...fullSettings } },
+      { type: 'event_msg', payload: { type: 'thread_settings_applied', thread_id: otherTid, thread_settings: refreshSettings } },
+    ]);
+    assert.throws(checkEvidence, (err) => err?.code === 'SENDER_MODE_UNVERIFIED' && err?.reason === 'turn_inactive');
+
+    // 6. Negative: Mid-turn settings changed (approval_policy or sandbox_policy) -> REJECTED
+    const bypassSettings = { ...fullSettings, approval_policy: 'never' };
+    const bypassRefresh = { ...refreshSettings, approval_policy: 'never' };
+    writeRollout([
+      { type: 'event_msg', payload: { type: 'task_complete', turn_id: prevTurnId } },
+      { type: 'event_msg', payload: { type: 'task_started', turn_id: currTurnId } },
+      { type: 'turn_context', payload: { turn_id: currTurnId, ...fullSettings } },
+      { type: 'compacted', payload: { message: 'context compacted' } },
+      { type: 'turn_context', payload: { turn_id: currTurnId, ...bypassSettings } },
+      { type: 'event_msg', payload: { type: 'thread_settings_applied', thread_id: tid, thread_settings: bypassRefresh } },
+    ]);
+    assert.throws(checkEvidence, (err) => err?.code === 'SENDER_MODE_UNVERIFIED' && err?.reason === 'turn_inactive');
+
+    const changedSandbox = { ...fullSettings, sandbox_policy: { type: 'danger-full-access' } };
+    writeRollout([
+      { type: 'event_msg', payload: { type: 'task_complete', turn_id: prevTurnId } },
+      { type: 'event_msg', payload: { type: 'task_started', turn_id: currTurnId } },
+      { type: 'turn_context', payload: { turn_id: currTurnId, ...fullSettings } },
+      { type: 'compacted', payload: { message: 'context compacted' } },
+      { type: 'turn_context', payload: { turn_id: currTurnId, ...changedSandbox } },
+      { type: 'event_msg', payload: { type: 'thread_settings_applied', thread_id: tid, thread_settings: refreshSettings } },
+    ]);
+    assert.throws(checkEvidence, (err) => err?.code === 'SENDER_MODE_UNVERIFIED' && err?.reason === 'turn_inactive');
+
+    // 7. Negative: Non-first turn with NO pre-refresh turn_context baseline -> REJECTED
+    writeRollout([
+      { type: 'event_msg', payload: { type: 'task_complete', turn_id: prevTurnId } },
+      { type: 'event_msg', payload: { type: 'task_started', turn_id: currTurnId } },
+      { type: 'compacted', payload: { message: 'context compacted' } },
+      { type: 'turn_context', payload: { turn_id: currTurnId, ...fullSettings } },
+      { type: 'event_msg', payload: { type: 'thread_settings_applied', thread_id: tid, thread_settings: refreshSettings } },
+    ]);
+    assert.throws(checkEvidence, (err) => err?.code === 'SENDER_MODE_UNVERIFIED' && err?.reason === 'turn_inactive');
+
+    // 8. Negative: Conflicting thread_settings_applied immediately before task_started -> REJECTED
+    writeRollout([
+      { type: 'event_msg', payload: { type: 'thread_settings_applied', thread_id: tid, thread_settings: bypassRefresh } },
+      { type: 'event_msg', payload: { type: 'task_started', turn_id: currTurnId } },
+      { type: 'turn_context', payload: { turn_id: currTurnId, ...fullSettings } },
+      { type: 'compacted', payload: { message: 'context compacted' } },
+      { type: 'turn_context', payload: { turn_id: currTurnId, ...fullSettings } },
+      { type: 'event_msg', payload: { type: 'thread_settings_applied', thread_id: tid, thread_settings: refreshSettings } },
+    ]);
+    assert.throws(checkEvidence, (err) => err?.code === 'SENDER_MODE_UNVERIFIED' && err?.reason === 'turn_inactive');
+  } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

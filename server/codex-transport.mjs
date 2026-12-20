@@ -141,7 +141,9 @@ export function publishCodexDesktopHost({ stateDir = null, pipePath, threadId = 
   const { primary } = getHostRegistryPaths(stateDir);
 
   const existing = getCodexDesktopHosts({ stateDir, includeDead: false, includeFallbackRegistries: false });
-  const effectiveThreadId = cleanThreadId || existing[0]?.threadId || '';
+  const allRecorded = getCodexDesktopHosts({ stateDir, includeDead: true, includeFallbackRegistries: false });
+  const lastKnownThreadId = existing.find((h) => h.threadId)?.threadId || allRecorded.find((h) => h.threadId)?.threadId || '';
+  const effectiveThreadId = cleanThreadId || lastKnownThreadId;
   const record = {
     schemaVersion: 1,
     pipePath,
@@ -380,74 +382,163 @@ function findRolloutPath(threadId, codexHome = null) {
   return foundPath;
 }
 
-export async function listDesktopCodexThreads({ limit = 30, timeoutMs = 10000, stateDir = null, signal = null } = {}) {
+const ROLLOUT_UUID_SUFFIX_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
+
+/**
+ * Bounded O(1)-ish lookup of the newest local Codex rollout thread UUID.
+ * Used strictly as a read-only routing `contextThreadId` for `list_threads` when Codex Desktop
+ * has just restarted and `codex-host.json` has not yet captured a threadId from MCP `_meta`.
+ * NEVER used as caller identity.
+ */
+export function findLatestRolloutThreadId(codexHome = null) {
+  const home = codexHome || process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+  const sessionsDir = path.join(home, 'sessions');
+  if (!fs.existsSync(sessionsDir)) return null;
+
+  const listDirsDesc = (dir) => {
+    try {
+      return fs
+        .readdirSync(dir, { withFileTypes: true })
+        .filter((e) => e.isDirectory() && /^[0-9]{2,4}$/.test(e.name))
+        .map((e) => e.name)
+        .sort((a, b) => b.localeCompare(a));
+    } catch {
+      return [];
+    }
+  };
+
+  let dayDirsChecked = 0;
+  for (const year of listDirsDesc(sessionsDir).slice(0, 3)) {
+    const yearDir = path.join(sessionsDir, year);
+    for (const month of listDirsDesc(yearDir).slice(0, 4)) {
+      const monthDir = path.join(yearDir, month);
+      for (const day of listDirsDesc(monthDir)) {
+        if (++dayDirsChecked > 10) return null;
+        const dayDir = path.join(monthDir, day);
+        try {
+          const files = fs
+            .readdirSync(dayDir)
+            .filter((name) => name.startsWith('rollout-') && ROLLOUT_UUID_SUFFIX_RE.test(name))
+            .sort((a, b) => b.localeCompare(a));
+          for (const name of files) {
+            const m = ROLLOUT_UUID_SUFFIX_RE.exec(name);
+            if (m) return m[1];
+          }
+        } catch {
+          continue;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+export async function listDesktopThreadsForHost(
+  host,
+  { limit = 30, timeoutMs = 10000, contextThreadId = null, signal = null } = {},
+) {
+  if (!host?.pipePath) return null;
+  const effectiveThreadId = host.threadId || contextThreadId || '';
+  if (!effectiveThreadId) return null;
+  const clampedLimit = Math.max(1, Math.min(Number(limit) || 30, 50));
+
+  const catalog = await listDesktopTools(host.pipePath, { timeoutMs, signal });
+  const listTool = catalog.find((t) => t?.name === 'list_threads' && typeof t.namespace === 'string' && t.namespace);
+  if (!listTool) return null;
+
+  const result = await desktopPipeRequest(
+    host.pipePath,
+    'tools/call',
+    {
+      arguments: { limit: clampedLimit },
+      callerSource: 'codex',
+      namespace: listTool.namespace,
+      tool: listTool.name,
+      threadId: effectiveThreadId,
+      callId: `bridge-list-${randomUUID()}`,
+      turnId: `bridge-list-${randomUUID()}`,
+    },
+    { timeoutMs, signal },
+  );
+
+  if (!result?.success || !Array.isArray(result.contentItems)) return null;
+  let listing = null;
+  for (const item of result.contentItems) {
+    if (item?.type !== 'inputText' || typeof item.text !== 'string') continue;
+    try {
+      const parsed = JSON.parse(item.text);
+      if (Array.isArray(parsed?.threads)) {
+        listing = parsed;
+        break;
+      }
+    } catch {
+      // ignore non-JSON content items
+    }
+  }
+  if (!listing) return null;
+
+  const seen = new Set();
+  const threads = [];
+  for (const group of [listing.pinnedThreads || [], listing.threads || []]) {
+    for (const item of group) {
+      const id = item?.id || item?.threadId;
+      if (!id || seen.has(id)) continue;
+      if (item.kind && item.kind !== 'codex') continue;
+      if (item.hostId != null && item.hostId !== 'local') continue;
+      seen.add(id);
+      threads.push({
+        thread_id: id,
+        title: typeof item.title === 'string' && item.title.trim() ? item.title : '(untitled)',
+        cwd: typeof item.cwd === 'string' ? item.cwd : null,
+        status: typeof item.status === 'string' ? item.status : 'unknown',
+        updated_at: item.updatedAt || item.updated_at || null,
+        source: 'desktop',
+      });
+    }
+  }
+  return threads;
+}
+
+export async function listDesktopCodexThreads({
+  limit = 30,
+  timeoutMs = 10000,
+  stateDir = null,
+  codexHome = null,
+  contextThreadId = null,
+  signal = null,
+} = {}) {
   const hosts = getCodexDesktopHosts({ stateDir });
   if (hosts.length === 0) return null;
 
   let lastErr = null;
   let sawLivePipeWithoutThreadId = false;
   const clampedLimit = Math.max(1, Math.min(Number(limit) || 30, 50));
+  let fallbackTid = contextThreadId || null;
+  let fallbackChecked = Boolean(fallbackTid);
 
   for (const host of hosts) {
-    if (!host.threadId) {
+    let effectiveContextTid = host.threadId || '';
+    if (!effectiveContextTid) {
+      if (!fallbackChecked) {
+        fallbackChecked = true;
+        if (codexHome || stateDir == null) {
+          fallbackTid = findLatestRolloutThreadId(codexHome);
+        }
+      }
+      effectiveContextTid = fallbackTid || '';
+    }
+    if (!effectiveContextTid) {
       sawLivePipeWithoutThreadId = true;
       continue;
     }
     try {
-      const catalog = await listDesktopTools(host.pipePath, { timeoutMs, signal });
-      const listTool = catalog.find((t) => t?.name === 'list_threads' && typeof t.namespace === 'string' && t.namespace);
-      if (!listTool) continue;
-
-      const result = await desktopPipeRequest(
-        host.pipePath,
-        'tools/call',
-        {
-          arguments: { limit: clampedLimit },
-          callerSource: 'codex',
-          namespace: listTool.namespace,
-          tool: listTool.name,
-          threadId: host.threadId,
-          callId: `bridge-list-${randomUUID()}`,
-          turnId: `bridge-list-${randomUUID()}`,
-        },
-        { timeoutMs, signal },
-      );
-
-      if (!result?.success || !Array.isArray(result.contentItems)) continue;
-      let listing = null;
-      for (const item of result.contentItems) {
-        if (item?.type !== 'inputText' || typeof item.text !== 'string') continue;
-        try {
-          const parsed = JSON.parse(item.text);
-          if (Array.isArray(parsed?.threads)) {
-            listing = parsed;
-            break;
-          }
-        } catch {
-          // ignore
-        }
-      }
-      if (!listing) continue;
-
-      const seen = new Set();
-      const threads = [];
-      for (const group of [listing.pinnedThreads || [], listing.threads || []]) {
-        for (const item of group) {
-          const id = item?.id || item?.threadId;
-          if (!id || seen.has(id)) continue;
-          if (item.kind && item.kind !== 'codex') continue;
-          if (item.hostId != null && item.hostId !== 'local') continue;
-          seen.add(id);
-          threads.push({
-            thread_id: id,
-            title: typeof item.title === 'string' && item.title.trim() ? item.title : '(untitled)',
-            cwd: typeof item.cwd === 'string' ? item.cwd : null,
-            status: typeof item.status === 'string' ? item.status : 'unknown',
-            updated_at: item.updatedAt || item.updated_at || null,
-            source: 'desktop',
-          });
-        }
-      }
+      const threads = await listDesktopThreadsForHost(host, {
+        limit: clampedLimit,
+        timeoutMs,
+        contextThreadId: effectiveContextTid,
+        signal,
+      });
+      if (!threads) continue;
       return { ok: true, transport: 'desktop_pipe', count: threads.length, threads };
     } catch (err) {
       lastErr = err;
@@ -688,7 +779,13 @@ async function openCodexDaemon(spec, { env = process.env, timeoutMs = 5000 } = {
  * falling back to latest turn_context.cwd in rollout tail (H1/H6).
  */
 export async function resolveCodexThreadCwd(threadId, { stateDir = null, codexHome = null, liveOnly = false } = {}) {
-  const listed = await listDesktopCodexThreads({ limit: 50, timeoutMs: 5000, stateDir }).catch(() => null);
+  const listed = await listDesktopCodexThreads({
+    limit: 50,
+    timeoutMs: 5000,
+    stateDir,
+    codexHome,
+    contextThreadId: threadId,
+  }).catch(() => null);
   const match = listed?.threads?.find((t) => String(t.thread_id).toLowerCase() === String(threadId).toLowerCase());
   if (match?.cwd) return match.cwd;
   if (liveOnly) return null;
@@ -724,10 +821,17 @@ export async function listCodexChats({
   includeDaemon = false,
   timeoutMs = 10000,
   stateDir = null,
+  codexHome = null,
   env = process.env,
   signal = null,
 } = {}) {
-  const desktopRes = await listDesktopCodexThreads({ limit, timeoutMs, stateDir, signal }).catch(() => null);
+  const desktopRes = await listDesktopCodexThreads({
+    limit,
+    timeoutMs,
+    stateDir,
+    codexHome: codexHome || env?.CODEX_HOME || null,
+    signal,
+  }).catch(() => null);
   if (desktopRes?.ok && !includeDaemon) return desktopRes;
 
   let daemonThreads = null;
@@ -978,6 +1082,7 @@ export async function resolveCodexDesktopHost(
     ...hosts,
   ];
   const seen = new Set();
+  const queriedPipes = new Set();
   for (const host of candidates) {
     const key = `${host.pipePath}\0${host.threadId || ''}`;
     if (!host.pipePath || seen.has(key)) continue;
@@ -985,13 +1090,24 @@ export async function resolveCodexDesktopHost(
     if (host.threadId === threadId) {
       return { pipePath: host.pipePath, threadId };
     }
+    const pipeKey = host.pipePath.toLowerCase();
+    if (queriedPipes.has(pipeKey)) continue;
+    queriedPipes.add(pipeKey);
     try {
-      const threads = await listDesktopThreadsForHost(host, { limit: 50, timeoutMs: 4000, signal });
+      const threads = await listDesktopThreadsForHost(host, {
+        limit: 50,
+        timeoutMs: 4000,
+        contextThreadId: threadId,
+        signal,
+      });
       if (Array.isArray(threads) && threads.some((t) => t.thread_id === threadId)) {
         return { pipePath: host.pipePath, threadId };
       }
-    } catch {
-      // try next registered host
+    } catch (err) {
+      if (err instanceof ReferenceError || err instanceof TypeError || err instanceof SyntaxError) {
+        throw err;
+      }
+      // try next registered host on transport/pipe I/O errors
     }
   }
   return null;
