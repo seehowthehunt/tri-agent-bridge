@@ -148,9 +148,10 @@ export async function inspectGitAndReleaseUpdate({
   if (!hasGitRepo) {
     return {
       ...release,
-      mode: 'release_only',
+      mode: 'release_zip',
       git_available: false,
       can_apply_git: false,
+      can_apply_release: Boolean(release.ok && release.has_update),
     };
   }
 
@@ -225,6 +226,142 @@ export function detectInstalledBridgeTargets(homeDir = os.homedir()) {
     }
   }
   return targets;
+}
+
+export async function applyReleaseZipUpdate({
+  policyUiRoot,
+  currentVersion = '1.2.0',
+  fetchImpl = globalThis.fetch,
+  execFile = execFileSync,
+  timeoutMs = 30_000,
+} = {}) {
+  const release = await fetchGithubReleaseInfo({ currentVersion, fetchImpl });
+  if (!release.ok) {
+    throw Object.assign(new Error(release.error || 'Unable to check GitHub Releases.'), { statusCode: 502 });
+  }
+  if (!release.has_update) {
+    return {
+      ok: true,
+      mode: 'release_zip',
+      updated: false,
+      before_version: currentVersion,
+      after_version: release.latest_version || currentVersion,
+      restart_hint: 'Already at the latest GitHub Release.',
+    };
+  }
+
+  const tag = String(release.tag_name || '').trim();
+  if (!/^v?[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]+)?$/.test(tag)) {
+    throw Object.assign(new Error(`Invalid release tag "${tag}".`), { statusCode: 400 });
+  }
+
+  const zipUrl = `https://github.com/${GITHUB_REPO}/releases/download/${encodeURIComponent(tag)}/tri-bridge-policy-ui-win64.zip`;
+  const resp = await fetchImpl(zipUrl, {
+    headers: { 'User-Agent': `tri-bridge-policy-ui/${currentVersion}` },
+    redirect: 'follow',
+    signal: typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(timeoutMs) : undefined,
+  });
+  if (!resp.ok) {
+    throw Object.assign(new Error(`Failed to download ${zipUrl} (HTTP ${resp.status}).`), { statusCode: 502 });
+  }
+  const bytes = Buffer.from(await resp.arrayBuffer());
+  if (bytes.length < 1024 || bytes.length > 25 * 1024 * 1024) {
+    throw Object.assign(new Error(`Downloaded release zip size (${bytes.length} bytes) is out of safe bounds.`), { statusCode: 502 });
+  }
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'tbpm-release-update-'));
+  const zipPath = path.join(tmpRoot, 'policy-ui.zip');
+  const extractDir = path.join(tmpRoot, 'extracted');
+  try {
+    fs.writeFileSync(zipPath, bytes);
+    fs.mkdirSync(extractDir, { recursive: true });
+    if (process.platform === 'win32') {
+      execFile(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          'Expand-Archive -LiteralPath $args[0] -DestinationPath $args[1] -Force',
+          zipPath,
+          extractDir,
+        ],
+        { encoding: 'utf8', windowsHide: true, timeout: 25_000, stdio: ['ignore', 'pipe', 'pipe'] },
+      );
+    } else {
+      execFile('unzip', ['-qo', zipPath, '-d', extractDir], {
+        encoding: 'utf8',
+        timeout: 25_000,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    }
+
+    const nested = path.join(extractDir, 'tri-bridge-policy-ui');
+    const sourceRoot = fs.existsSync(path.join(nested, 'package.json')) ? nested : extractDir;
+    if (
+      !fs.existsSync(path.join(sourceRoot, 'package.json')) ||
+      !fs.existsSync(path.join(sourceRoot, 'server', 'http-server.mjs'))
+    ) {
+      throw Object.assign(new Error('Downloaded archive is missing expected Policy UI files.'), { statusCode: 502 });
+    }
+
+    const skipped = [];
+    const copyRecursive = (src, dst) => {
+      fs.mkdirSync(dst, { recursive: true });
+      for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+        const s = path.join(src, entry.name);
+        const d = path.join(dst, entry.name);
+        if (entry.isDirectory()) {
+          copyRecursive(s, d);
+        } else if (entry.isFile()) {
+          try {
+            fs.copyFileSync(s, d);
+          } catch (err) {
+            // Running TriBridgePolicyManager.exe may be locked on Windows; JS/HTML/CSS updates still succeed
+            if (entry.name.toLowerCase().endsWith('.exe') && (err?.code === 'EBUSY' || err?.code === 'EPERM')) {
+              skipped.push(entry.name);
+            } else {
+              throw err;
+            }
+          }
+        }
+      }
+    };
+    copyRecursive(sourceRoot, path.resolve(policyUiRoot));
+
+    return {
+      ok: true,
+      mode: 'release_zip',
+      updated: true,
+      before_version: currentVersion,
+      after_version: release.latest_version || tag.replace(/^v/i, ''),
+      tag_name: tag,
+      skipped_locked_files: skipped,
+      restart_hint: 'Updated from GitHub Release zip. Reopen the Policy UI window to load the latest version.',
+    };
+  } finally {
+    try {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export async function applyAutoUpdate({
+  policyUiRoot,
+  currentVersion = '1.2.0',
+  syncBridge = true,
+  homeDir = os.homedir(),
+  fetchImpl = globalThis.fetch,
+  execFile = execFileSync,
+  nodeExe = process.execPath,
+} = {}) {
+  const { hasGitRepo } = resolveBridgeRepoRoot(policyUiRoot);
+  if (hasGitRepo) {
+    return applyGitUpdate({ policyUiRoot, syncBridge, homeDir, execFile, nodeExe });
+  }
+  return applyReleaseZipUpdate({ policyUiRoot, currentVersion, fetchImpl, execFile });
 }
 
 export function applyGitUpdate({

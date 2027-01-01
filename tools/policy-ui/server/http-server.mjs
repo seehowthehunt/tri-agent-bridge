@@ -26,7 +26,7 @@ import { BridgeSettingsStore } from '../lib/bridge-settings.mjs';
 import { PolicyStore } from '../lib/policy-store.mjs';
 import {
   GITHUB_RELEASES_URL,
-  applyGitUpdate,
+  applyAutoUpdate,
   compareSemver,
   fetchGithubReleaseInfo,
   inspectGitAndReleaseUpdate,
@@ -348,10 +348,12 @@ export function createPolicyUiServer(options = {}) {
       if (method === 'POST' && pathname === '/api/update-apply') {
         const body = await readJsonBody(req);
         const syncBridge = body.syncBridge !== false;
-        const result = applyGitUpdate({
+        const result = await applyAutoUpdate({
           policyUiRoot: updatePolicyUiRoot,
+          currentVersion: appVersion,
           syncBridge,
           homeDir: options.homeDir,
+          fetchImpl,
           execFile: gitExecFile,
         });
         sendJson(res, 200, result);

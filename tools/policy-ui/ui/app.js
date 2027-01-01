@@ -106,15 +106,15 @@ const I18N = {
     updateUpToDate: (v, c) => `当前已是最新版本（v${v}${c ? ` · ${c}` : ''}）。`,
     updateGitAvailable: (n, cur, remote) => `检测到 GitHub 有 ${n} 条新提交（本地 ${cur} → 远程 ${remote}），点击右侧「通过 Git 立即更新」。`,
     updateGitBlocked: (n, reason) => `检测到 ${n} 条新提交，但暂时无法自动拉取：${reason}`,
-    updateAvailable: (cur, latest) => `发现新版本 v${latest}（当前 v${cur}），点击右侧前往 GitHub Releases 下载更新。`,
-    updateApplying: '正在执行 git pull --ff-only origin main 并同步本地插件...',
-    updateApplied: (a, b, targets) => `更新完成（${a} → ${b}）${targets.length ? `，已同步：${targets.join(' / ')}` : ''}。刷新页面即可加载最新界面。`,
+    updateAvailable: (cur, latest) => `发现新版本 v${latest}（当前 v${cur}），点击右侧一键从 GitHub 更新。`,
+    updateApplying: '正在拉取最新版本并更新本地文件...',
+    updateApplied: (a, b, targets) => `更新完成（${a} → ${b}）${targets.length ? `，已同步：${targets.join(' / ')}` : ''}。重新打开或刷新窗口即可生效。`,
     updateFailed: (msg) => `检查或更新失败：${msg}`,
     updateBtnCheck: '检查更新',
-    updateBtnApply: '通过 Git 立即更新',
-    updateBtnDownload: '前往下载',
-    updateModalTitle: '确认通过 Git 拉取更新',
-    updateModalConfirm: '确认拉取并同步插件',
+    updateBtnApply: '一键立即更新',
+    updateBtnDownload: 'GitHub Releases',
+    updateModalTitle: '确认从 GitHub 拉取更新',
+    updateModalConfirm: '确认更新',
   },
   en: {
     docTitle: 'Tri-Bridge Policy · Cross-Project Manager',
@@ -220,15 +220,15 @@ const I18N = {
     updateUpToDate: (v, c) => `You are up to date (v${v}${c ? ` · ${c}` : ''}).`,
     updateGitAvailable: (n, cur, remote) => `${n} new commit(s) available on origin/main (${cur} -> ${remote}). Click Update via Git to apply.`,
     updateGitBlocked: (n, reason) => `${n} new commit(s) found, but Git auto-update is blocked: ${reason}`,
-    updateAvailable: (cur, latest) => `New release v${latest} available (current v${cur}). Click Open Releases to download.`,
-    updateApplying: 'Running git pull --ff-only origin main and syncing installed bridge targets...',
-    updateApplied: (a, b, targets) => `Updated (${a} -> ${b})${targets.length ? `, synced: ${targets.join(', ')}` : ''}. Reload window to apply UI changes.`,
+    updateAvailable: (cur, latest) => `New release v${latest} available (current v${cur}). Click Update Now to install from GitHub.`,
+    updateApplying: 'Downloading and applying latest update...',
+    updateApplied: (a, b, targets) => `Updated (${a} -> ${b})${targets.length ? `, synced: ${targets.join(', ')}` : ''}. Reload or reopen window to apply.`,
     updateFailed: (msg) => `Update check/apply failed: ${msg}`,
     updateBtnCheck: 'Check Updates',
-    updateBtnApply: 'Update via Git',
-    updateBtnDownload: 'Open Releases',
-    updateModalTitle: 'Confirm Git Update',
-    updateModalConfirm: 'Pull & Sync Now',
+    updateBtnApply: 'Update Now',
+    updateBtnDownload: 'GitHub Releases',
+    updateModalTitle: 'Confirm GitHub Update',
+    updateModalConfirm: 'Update Now',
   },
 };
 
@@ -1336,6 +1336,10 @@ function bindEvents() {
           }
         } else if (res.has_update) {
           if (statusLine) statusLine.textContent = L.updateAvailable(res.current_version, res.latest_version);
+          if (applyBtn && res.can_apply_release) {
+            applyBtn.textContent = L.updateBtnApply;
+            applyBtn.classList.remove('hidden');
+          }
           if (dlBtn) {
             dlBtn.href = res.release_url;
             dlBtn.textContent = L.updateBtnDownload;
@@ -1359,12 +1363,16 @@ function bindEvents() {
   if ($('btnApplyGitUpdate')) {
     $('btnApplyGitUpdate').addEventListener('click', () => {
       const L = t();
+      const isGit = lastUpdateCheck?.mode === 'git';
       const lines = (lastUpdateCheck?.incoming_commits || []).map((c) => `<li><code>${escapeHtml(c)}</code></li>`).join('');
+      const desc = isGit
+        ? '将执行 <code>git pull --ff-only origin main</code>（严格快进，不覆盖未提交修改），并自动同步本机已安装的桌面插件（不触碰 <code>projects.json</code>）。'
+        : `将从 GitHub Releases 下载官方 <code>${escapeHtml(lastUpdateCheck?.tag_name || 'latest')}</code> 绿色包并就地覆盖更新本目录（绝不触碰 <code>projects.json</code>）。`;
       openModal({
         title: L.updateModalTitle,
         bodyHtml: `
           <div class="cc-banner neutral" style="margin-bottom:10px">
-            <div>将执行 <code>git pull --ff-only origin main</code>（严格快进，不覆盖未提交修改），并自动同步本机已安装的桌面插件（不触碰 <code>projects.json</code>）。</div>
+            <div>${desc}</div>
           </div>
           ${lines ? `<ul class="cc-summary-list">${lines}</ul>` : ''}
         `,
@@ -1376,11 +1384,15 @@ function bindEvents() {
           if (applyBtn) applyBtn.disabled = true;
           try {
             const res = await api('/api/update-apply', { method: 'POST', body: { syncBridge: true } });
-            const msg = L.updateApplied(res.before_commit, res.after_commit, res.synced_targets || []);
+            const fromLabel = res.before_commit || `v${res.before_version || ''}`;
+            const toLabel = res.after_commit || `v${res.after_version || ''}`;
+            const msg = L.updateApplied(fromLabel, toLabel, res.synced_targets || []);
             if (statusLine) statusLine.textContent = msg;
             if (applyBtn) applyBtn.classList.add('hidden');
             if ($('gitCommitBadge') && res.after_commit) $('gitCommitBadge').textContent = `main@${res.after_commit}`;
-            if ($('appVersionBadge') && res.new_version) $('appVersionBadge').textContent = `v${res.new_version}`;
+            if ($('appVersionBadge') && (res.new_version || res.after_version)) {
+              $('appVersionBadge').textContent = `v${res.new_version || res.after_version}`;
+            }
             if ($('updateCommitsBox')) $('updateCommitsBox').classList.add('hidden');
             toast(msg, 'ok');
           } catch (error) {
