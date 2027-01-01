@@ -730,6 +730,81 @@ export async function checkGithubUpdate({
   }
 }
 
+export function updateFromGit({
+  repoRoot = REPO_ROOT,
+  homeDir = os.homedir(),
+  syncInstalled = true,
+  dryRun = false,
+} = {}) {
+  if (!fs.existsSync(path.join(repoRoot, '.git'))) {
+    throw new Error('This copy is not a Git checkout (.git not found). Download the latest release from GitHub Releases.');
+  }
+  const runGit = (args) => {
+    const res = spawnSync('git', args, { cwd: repoRoot, encoding: 'utf8', windowsHide: true, timeout: 25_000 });
+    if (res.status !== 0) {
+      throw new Error((res.stderr || res.stdout || `git ${args.join(' ')} failed`).trim());
+    }
+    return String(res.stdout || '').trim();
+  };
+
+  const branch = runGit(['rev-parse', '--abbrev-ref', 'HEAD']);
+  if (branch !== 'main') {
+    throw new Error(`Refusing --update on non-main branch "${branch}". Switch to "main" first.`);
+  }
+  const dirty = runGit(['status', '--porcelain']);
+  if (dirty.length > 0) {
+    throw new Error('Working tree has uncommitted changes. Commit or stash them before running --update.');
+  }
+  const beforeCommit = runGit(['rev-parse', '--short', 'HEAD']);
+  runGit(['fetch', 'origin', 'main', '--quiet']);
+  const remoteCommit = runGit(['rev-parse', '--short', 'origin/main']);
+  const behind = Number.parseInt(runGit(['rev-list', '--count', 'HEAD..origin/main']), 10) || 0;
+
+  if (dryRun) {
+    return {
+      ok: true,
+      action: 'dry-run',
+      branch,
+      before_commit: beforeCommit,
+      remote_commit: remoteCommit,
+      commits_behind: behind,
+    };
+  }
+
+  let pullOutput = 'Already up to date.';
+  if (behind > 0) {
+    pullOutput = runGit(['pull', '--ff-only', 'origin', 'main']);
+  }
+  const afterCommit = runGit(['rev-parse', '--short', 'HEAD']);
+  const syncedTargets = [];
+  if (syncInstalled && beforeCommit !== afterCommit) {
+    if (fs.existsSync(path.join(homeDir, '.gemini', 'config', 'plugins', 'tri-agent-bridge', 'plugin.json'))) {
+      installAntigravity({ homeDir, dryRun: false });
+      syncedTargets.push('antigravity');
+    }
+    const cursorMcp = path.join(homeDir, '.cursor', 'mcp.json');
+    if (fs.existsSync(cursorMcp)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(cursorMcp, 'utf8'));
+        if (parsed?.mcpServers?.['tri-agent-bridge']) {
+          installGrok({ homeDir, dryRun: false });
+          syncedTargets.push('grok');
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+  return {
+    ok: true,
+    action: beforeCommit !== afterCommit ? 'updated' : 'up-to-date',
+    before_commit: beforeCommit,
+    after_commit: afterCommit,
+    pull_output: pullOutput,
+    synced_targets: syncedTargets,
+  };
+}
+
 export async function runDoctor() {
   const claudeSessions = discoverClaudeSessions();
   const grokStatus = inspectGrokStatus();
@@ -947,6 +1022,7 @@ function parseArgs(argv) {
     dryRun: false,
     doctor: false,
     checkUpdate: false,
+    update: false,
     help: false,
     allowBridgeMessaging: false,
     revokeBridgeMessaging: false,
@@ -961,6 +1037,7 @@ function parseArgs(argv) {
     else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--doctor') opts.doctor = true;
     else if (a === '--check-update') opts.checkUpdate = true;
+    else if (a === '--update') opts.update = true;
     else if (a === '-h' || a === '--help') opts.help = true;
   }
   return opts;
@@ -972,7 +1049,7 @@ async function main() {
     throw new Error('Cannot specify both --allow-bridge-messaging and --revoke-bridge-messaging.');
   }
   const hasAction = Boolean(
-    opts.target || opts.doctor || opts.checkUpdate || opts.allowBridgeMessaging || opts.revokeBridgeMessaging,
+    opts.target || opts.doctor || opts.checkUpdate || opts.update || opts.allowBridgeMessaging || opts.revokeBridgeMessaging,
   );
   if (opts.help || !hasAction) {
     console.log(`Tri-Agent Bridge Installer & Doctor
@@ -980,6 +1057,7 @@ async function main() {
 Usage:
   node scripts/install.mjs --doctor
   node scripts/install.mjs --check-update
+  node scripts/install.mjs --update [--dry-run]
   node scripts/install.mjs --target <antigravity|codex|claude|grok|cc-switch-db|all> [--dry-run]
   node scripts/install.mjs --allow-bridge-messaging --project "<authorized-project-dir>" [--dry-run]
   node scripts/install.mjs --revoke-bridge-messaging --project "<project-dir>" [--dry-run]
@@ -992,6 +1070,10 @@ Usage:
   }
   if (opts.checkUpdate) {
     console.log(JSON.stringify(await checkGithubUpdate(), null, 2));
+    return;
+  }
+  if (opts.update) {
+    console.log(JSON.stringify(updateFromGit({ dryRun: opts.dryRun }), null, 2));
     return;
   }
   if (opts.allowBridgeMessaging || opts.revokeBridgeMessaging) {

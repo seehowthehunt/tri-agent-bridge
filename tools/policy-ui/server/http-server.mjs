@@ -24,14 +24,19 @@ import {
 } from '../lib/policy-core.mjs';
 import { BridgeSettingsStore } from '../lib/bridge-settings.mjs';
 import { PolicyStore } from '../lib/policy-store.mjs';
+import {
+  GITHUB_RELEASES_URL,
+  applyGitUpdate,
+  compareSemver,
+  fetchGithubReleaseInfo,
+  inspectGitAndReleaseUpdate,
+  resolveBridgeRepoRoot,
+} from '../lib/git-updater.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const UI_DIR = path.resolve(__dirname, '..', 'ui');
 const COOKIE_NAME = 'tbpm_session';
 const MAX_BODY_BYTES = 512 * 1024;
-const GITHUB_REPO = 'seehowthehunt/tri-agent-bridge';
-const GITHUB_RELEASES_URL = `https://github.com/${GITHUB_REPO}/releases`;
-const GITHUB_LATEST_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 
 function readLocalAppVersion(appRoot) {
   try {
@@ -43,103 +48,10 @@ function readLocalAppVersion(appRoot) {
   return '1.2.0';
 }
 
-export function compareSemver(a, b) {
-  const parse = (v) =>
-    String(v || '')
-      .trim()
-      .replace(/^v/i, '')
-      .split('-')[0]
-      .split('.')
-      .map((n) => Number.parseInt(n, 10) || 0);
-  const pa = parse(a);
-  const pb = parse(b);
-  const len = Math.max(pa.length, pb.length, 3);
-  for (let i = 0; i < len; i++) {
-    const da = pa[i] || 0;
-    const db = pb[i] || 0;
-    if (da > db) return 1;
-    if (da < db) return -1;
-  }
-  return 0;
-}
+export { compareSemver };
 
-export async function checkPolicyUiGithubUpdate({
-  currentVersion = '1.2.0',
-  fetchImpl = globalThis.fetch,
-  timeoutMs = 5000,
-} = {}) {
-  if (typeof fetchImpl !== 'function') {
-    return {
-      ok: false,
-      current_version: currentVersion,
-      release_url: GITHUB_RELEASES_URL,
-      error: 'Fetch API is unavailable in this Node runtime.',
-    };
-  }
-  try {
-    const resp = await fetchImpl(GITHUB_LATEST_API, {
-      headers: {
-        Accept: 'application/vnd.github+json',
-        'User-Agent': `tri-bridge-policy-ui/${currentVersion}`,
-      },
-      signal: typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(timeoutMs) : undefined,
-    });
-    if (!resp.ok) {
-      // Fallback for shared/VPN IPs hitting unauthenticated api.github.com 60/hr rate limit
-      const webResp = await fetchImpl(`${GITHUB_RELEASES_URL}/latest`, {
-        method: 'GET',
-        redirect: 'manual',
-        headers: { 'User-Agent': `tri-bridge-policy-ui/${currentVersion}` },
-        signal: typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(timeoutMs) : undefined,
-      });
-      const loc = webResp?.headers?.get?.('location') || webResp?.url || '';
-      const tagMatch = /\/releases\/tag\/([^/?#]+)/i.exec(loc);
-      if (tagMatch) {
-        const rawTag = decodeURIComponent(tagMatch[1]).trim();
-        const latestVersion = rawTag.replace(/^v/i, '');
-        const safeUrl = loc.startsWith(`https://github.com/${GITHUB_REPO}/`) ? loc : `${GITHUB_RELEASES_URL}/tag/${encodeURIComponent(rawTag)}`;
-        return {
-          ok: true,
-          current_version: currentVersion,
-          latest_version: latestVersion || currentVersion,
-          tag_name: rawTag || `v${currentVersion}`,
-          has_update: Boolean(latestVersion) && compareSemver(latestVersion, currentVersion) > 0,
-          release_url: safeUrl,
-          published_at: null,
-          release_name: rawTag || null,
-        };
-      }
-      return {
-        ok: false,
-        current_version: currentVersion,
-        release_url: GITHUB_RELEASES_URL,
-        error: `GitHub API returned HTTP ${resp.status}`,
-      };
-    }
-    const data = await resp.json();
-    const rawTag = typeof data?.tag_name === 'string' ? data.tag_name.trim() : '';
-    const latestVersion = rawTag.replace(/^v/i, '');
-    const rawUrl = typeof data?.html_url === 'string' ? data.html_url.trim() : '';
-    const safeUrl = rawUrl.startsWith(`https://github.com/${GITHUB_REPO}/`) ? rawUrl : GITHUB_RELEASES_URL;
-    const hasUpdate = Boolean(latestVersion) && compareSemver(latestVersion, currentVersion) > 0;
-    return {
-      ok: true,
-      current_version: currentVersion,
-      latest_version: latestVersion || currentVersion,
-      tag_name: rawTag || `v${currentVersion}`,
-      has_update: hasUpdate,
-      release_url: safeUrl,
-      published_at: typeof data?.published_at === 'string' ? data.published_at : null,
-      release_name: typeof data?.name === 'string' ? data.name.trim() : rawTag || null,
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      current_version: currentVersion,
-      release_url: GITHUB_RELEASES_URL,
-      error: err?.message || 'Unable to reach GitHub Releases API',
-    };
-  }
+export async function checkPolicyUiGithubUpdate(options = {}) {
+  return fetchGithubReleaseInfo(options);
 }
 
 const STATIC_FILES = new Map([
@@ -260,6 +172,8 @@ export function createPolicyUiServer(options = {}) {
   });
   const folderPicker = options.folderPicker || pickNativeFolder;
   const fetchImpl = options.fetchImpl || globalThis.fetch;
+  const gitExecFile = options.gitExecFile || undefined;
+  const updatePolicyUiRoot = options.policyUiRoot || path.resolve(__dirname, '..');
 
   const launchToken = options.launchToken || crypto.randomBytes(32).toString('base64url');
   const sessionToken = crypto.randomBytes(32).toString('base64url');
@@ -267,6 +181,7 @@ export function createPolicyUiServer(options = {}) {
   const uiDir = options.uiDir || UI_DIR;
   const appRoot = path.resolve(__dirname, '..');
   const appVersion = options.appVersion || readLocalAppVersion(appRoot);
+  const gitRepoInfo = resolveBridgeRepoRoot(updatePolicyUiRoot);
   const autoExitOnDisconnect = Boolean(options.autoExitOnDisconnect);
   const startupGraceMs = Number.isFinite(options.startupGraceMs) ? options.startupGraceMs : 60000;
   const disconnectGraceMs = Number.isFinite(options.disconnectGraceMs) ? options.disconnectGraceMs : 1500;
@@ -402,6 +317,7 @@ export function createPolicyUiServer(options = {}) {
         sendJson(res, 200, {
           csrfToken,
           appVersion,
+          gitUpdateSupported: gitRepoInfo.hasGitRepo,
           repoUrl: GITHUB_RELEASES_URL,
           policyFile: resolved.file,
           policySource: resolved.source,
@@ -419,7 +335,25 @@ export function createPolicyUiServer(options = {}) {
       }
 
       if (method === 'GET' && pathname === '/api/update-check') {
-        const result = await checkPolicyUiGithubUpdate({ currentVersion: appVersion, fetchImpl });
+        const result = await inspectGitAndReleaseUpdate({
+          policyUiRoot: updatePolicyUiRoot,
+          currentVersion: appVersion,
+          fetchImpl,
+          execFile: gitExecFile,
+        });
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/update-apply') {
+        const body = await readJsonBody(req);
+        const syncBridge = body.syncBridge !== false;
+        const result = applyGitUpdate({
+          policyUiRoot: updatePolicyUiRoot,
+          syncBridge,
+          homeDir: options.homeDir,
+          execFile: gitExecFile,
+        });
         sendJson(res, 200, result);
         return;
       }

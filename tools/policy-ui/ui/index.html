@@ -236,18 +236,21 @@
             <div class="cc-box-head" style="margin-bottom:6px;align-items:center">
               <div>
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                  <span id="updateBoxTitle" class="cc-card-title">版本与 GitHub 更新检查</span>
+                  <span id="updateBoxTitle" class="cc-card-title">版本与 Git 自动更新</span>
                   <span id="appVersionBadge" class="cc-pill">v1.2.0</span>
+                  <span id="gitCommitBadge" class="cc-pill hidden">git</span>
                 </div>
                 <div id="updateStatusLine" class="cc-card-sub" style="white-space:normal;margin-top:4px">
-                  仅在您主动点击时查询 GitHub Releases，不会静默覆盖本地文件。
+                  通过 Git 检查 GitHub（origin/main）最新提交；仅在您点击确认后执行快进更新并同步插件。
                 </div>
               </div>
-              <div style="display:flex;gap:8px;align-items:center">
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
                 <a id="btnOpenRelease" class="cc-btn hidden" href="https://github.com/seehowthehunt/tri-agent-bridge/releases" target="_blank" rel="noopener noreferrer">前往下载</a>
-                <button id="btnCheckUpdate" class="cc-btn primary" type="button">检查更新</button>
+                <button id="btnApplyGitUpdate" class="cc-btn primary hidden" type="button">通过 Git 立即更新</button>
+                <button id="btnCheckUpdate" class="cc-btn" type="button">检查更新</button>
               </div>
             </div>
+            <div id="updateCommitsBox" class="cc-card-sub mono hidden" style="white-space:pre-wrap;margin-top:8px;padding:8px 10px;border-radius:8px;background:var(--bg-subtle)"></div>
           </div>
 
           <div class="cc-ops-box" style="margin-bottom:14px">

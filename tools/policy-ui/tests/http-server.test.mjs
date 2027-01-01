@@ -318,12 +318,45 @@ test('HTTP Server: /api/bridge-settings manages auto_start_cards independently o
   }
 });
 
-test('HTTP Server: /api/update-check compares semver safely and validates GitHub release URL', async () => {
+test('HTTP Server: /api/update-check & /api/update-apply enforce CSRF, dirty-tree protection, and Git ff-only update', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tbpm-upd-'));
+  const fakeRepo = path.join(root, 'repo');
+  const fakeUiRoot = path.join(fakeRepo, 'tools', 'policy-ui');
+  fs.mkdirSync(path.join(fakeRepo, '.git'), { recursive: true });
+  fs.mkdirSync(path.join(fakeRepo, 'scripts'), { recursive: true });
+  fs.mkdirSync(fakeUiRoot, { recursive: true });
+  fs.writeFileSync(path.join(fakeRepo, 'scripts', 'install.mjs'), '// stub\n', 'utf8');
+  fs.writeFileSync(path.join(fakeRepo, 'package.json'), JSON.stringify({ version: '1.2.5' }), 'utf8');
+
+  let dirty = false;
+  let pulled = false;
+  const gitCalls = [];
+  const fakeExecFile = (cmd, args) => {
+    gitCalls.push([cmd, ...args]);
+    if (cmd === 'git') {
+      const joined = args.join(' ');
+      if (joined === 'rev-parse --abbrev-ref HEAD') return 'main\n';
+      if (joined === 'rev-parse --short HEAD') return pulled ? 'def5678\n' : 'abc1234\n';
+      if (joined === 'rev-parse --short origin/main') return 'def5678\n';
+      if (joined === 'status --porcelain') return dirty ? ' M README.md\n' : '';
+      if (joined === 'fetch origin main --quiet') return '';
+      if (joined === 'rev-list --count HEAD..origin/main') return pulled ? '0\n' : '2\n';
+      if (joined.startsWith('log -n 5')) return 'def5678 feat: latest\nbbb2222 fix: prev\n';
+      if (joined === 'pull --ff-only origin main') {
+        pulled = true;
+        return 'Fast-forward\n';
+      }
+    }
+    return '';
+  };
+
   const app = createPolicyUiServer({
     policyFile: path.join(root, 'projects.json'),
     backupDir: path.join(root, 'backups'),
+    homeDir: root,
+    policyUiRoot: fakeUiRoot,
     appVersion: '1.2.0',
+    gitExecFile: fakeExecFile,
     fetchImpl: async () => ({
       ok: true,
       json: async () => ({
@@ -342,13 +375,55 @@ test('HTTP Server: /api/update-check compares semver safely and validates GitHub
     const sessRes = await rawRequest({ port: info.port, urlPath: '/api/session', headers: { Cookie: cookieHeader } });
     assert.equal(sessRes.status, 200);
     assert.equal(sessRes.json.appVersion, '1.2.0');
+    assert.equal(sessRes.json.gitUpdateSupported, true);
+    const csrf = sessRes.json.csrfToken;
 
+    // 1. Check detects 2 commits behind on origin/main and allows Git apply
     const upd = await rawRequest({ port: info.port, urlPath: '/api/update-check', headers: { Cookie: cookieHeader } });
     assert.equal(upd.status, 200);
     assert.equal(upd.json.ok, true);
-    assert.equal(upd.json.has_update, true);
+    assert.equal(upd.json.mode, 'git');
+    assert.equal(upd.json.commits_behind, 2);
+    assert.equal(upd.json.can_apply_git, true);
     assert.equal(upd.json.latest_version, '1.2.5');
-    assert.equal(upd.json.release_url, 'https://github.com/seehowthehunt/tri-agent-bridge/releases/tag/v1.2.5');
+
+    // 2. POST /api/update-apply without CSRF must be blocked (403)
+    const noCsrf = await rawRequest({
+      port: info.port,
+      method: 'POST',
+      urlPath: '/api/update-apply',
+      headers: { Cookie: cookieHeader, Origin: info.origin },
+      body: { syncBridge: true },
+    });
+    assert.equal(noCsrf.status, 403);
+
+    // 3. Dirty working tree must refuse Git apply (409)
+    dirty = true;
+    const dirtyRes = await rawRequest({
+      port: info.port,
+      method: 'POST',
+      urlPath: '/api/update-apply',
+      headers: { Cookie: cookieHeader, 'X-CSRF-Token': csrf, Origin: info.origin },
+      body: { syncBridge: true },
+    });
+    assert.equal(dirtyRes.status, 409);
+    assert.equal(dirtyRes.json.code, 'WORKING_TREE_DIRTY');
+
+    // 4. Clean working tree succeeds with git pull --ff-only origin main
+    dirty = false;
+    const applied = await rawRequest({
+      port: info.port,
+      method: 'POST',
+      urlPath: '/api/update-apply',
+      headers: { Cookie: cookieHeader, 'X-CSRF-Token': csrf, Origin: info.origin },
+      body: { syncBridge: true },
+    });
+    assert.equal(applied.status, 200);
+    assert.equal(applied.json.ok, true);
+    assert.equal(applied.json.updated, true);
+    assert.equal(applied.json.before_commit, 'abc1234');
+    assert.equal(applied.json.after_commit, 'def5678');
+    assert.ok(gitCalls.some((c) => c.join(' ') === 'git pull --ff-only origin main'));
   } finally {
     await app.close();
     fs.rmSync(root, { recursive: true, force: true });

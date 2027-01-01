@@ -100,14 +100,21 @@ const I18N = {
     bsBtnTakeover: '接管到 bridge-settings.json',
     bsSavedOn: '已开启跨端建会话请求，并保存到 bridge-settings.json',
     bsSavedOff: '已关闭跨端建会话请求，并保存到 bridge-settings.json',
-    updateBoxTitle: '版本与 GitHub 更新检查',
-    updateIdle: '仅在您主动点击时查询 GitHub Releases，不会静默覆盖本地文件。',
-    updateChecking: '正在查询 GitHub 最新 Release...',
-    updateUpToDate: (v) => `当前已是最新版本（v${v}）。`,
+    updateBoxTitle: '版本与 Git 自动更新',
+    updateIdle: '通过 Git 检查 GitHub（origin/main）最新提交；仅在您点击确认后执行快进更新并同步插件。',
+    updateChecking: '正在从 GitHub（git fetch origin main）检查更新...',
+    updateUpToDate: (v, c) => `当前已是最新版本（v${v}${c ? ` · ${c}` : ''}）。`,
+    updateGitAvailable: (n, cur, remote) => `检测到 GitHub 有 ${n} 条新提交（本地 ${cur} → 远程 ${remote}），点击右侧「通过 Git 立即更新」。`,
+    updateGitBlocked: (n, reason) => `检测到 ${n} 条新提交，但暂时无法自动拉取：${reason}`,
     updateAvailable: (cur, latest) => `发现新版本 v${latest}（当前 v${cur}），点击右侧前往 GitHub Releases 下载更新。`,
-    updateFailed: (msg) => `检查更新失败：${msg}`,
+    updateApplying: '正在执行 git pull --ff-only origin main 并同步本地插件...',
+    updateApplied: (a, b, targets) => `更新完成（${a} → ${b}）${targets.length ? `，已同步：${targets.join(' / ')}` : ''}。刷新页面即可加载最新界面。`,
+    updateFailed: (msg) => `检查或更新失败：${msg}`,
     updateBtnCheck: '检查更新',
+    updateBtnApply: '通过 Git 立即更新',
     updateBtnDownload: '前往下载',
+    updateModalTitle: '确认通过 Git 拉取更新',
+    updateModalConfirm: '确认拉取并同步插件',
   },
   en: {
     docTitle: 'Tri-Bridge Policy · Cross-Project Manager',
@@ -207,14 +214,21 @@ const I18N = {
     bsBtnTakeover: 'Take Over to bridge-settings.json',
     bsSavedOn: 'Enabled session start requests in bridge-settings.json',
     bsSavedOff: 'Disabled session start requests in bridge-settings.json',
-    updateBoxTitle: 'Version & GitHub Updates',
-    updateIdle: 'Checks GitHub Releases only when clicked; never silently overwrites local files.',
-    updateChecking: 'Checking GitHub Releases...',
-    updateUpToDate: (v) => `You are up to date (v${v}).`,
+    updateBoxTitle: 'Version & Git Auto-Update',
+    updateIdle: 'Checks GitHub (origin/main) via Git; fast-forwards and syncs installed bridge runtimes only after you confirm.',
+    updateChecking: 'Fetching origin/main from GitHub...',
+    updateUpToDate: (v, c) => `You are up to date (v${v}${c ? ` · ${c}` : ''}).`,
+    updateGitAvailable: (n, cur, remote) => `${n} new commit(s) available on origin/main (${cur} -> ${remote}). Click Update via Git to apply.`,
+    updateGitBlocked: (n, reason) => `${n} new commit(s) found, but Git auto-update is blocked: ${reason}`,
     updateAvailable: (cur, latest) => `New release v${latest} available (current v${cur}). Click Open Releases to download.`,
-    updateFailed: (msg) => `Update check failed: ${msg}`,
+    updateApplying: 'Running git pull --ff-only origin main and syncing installed bridge targets...',
+    updateApplied: (a, b, targets) => `Updated (${a} -> ${b})${targets.length ? `, synced: ${targets.join(', ')}` : ''}. Reload window to apply UI changes.`,
+    updateFailed: (msg) => `Update check/apply failed: ${msg}`,
     updateBtnCheck: 'Check Updates',
+    updateBtnApply: 'Update via Git',
     updateBtnDownload: 'Open Releases',
+    updateModalTitle: 'Confirm Git Update',
+    updateModalConfirm: 'Pull & Sync Now',
   },
 };
 
@@ -333,6 +347,7 @@ function applyLanguage(lang) {
   $('btnRefreshBackups').textContent = L.refreshList;
   if ($('updateBoxTitle')) $('updateBoxTitle').textContent = L.updateBoxTitle;
   if ($('btnCheckUpdate')) $('btnCheckUpdate').textContent = L.updateBtnCheck;
+  if ($('btnApplyGitUpdate')) $('btnApplyGitUpdate').textContent = L.updateBtnApply;
   if ($('btnOpenRelease')) $('btnOpenRelease').textContent = L.updateBtnDownload;
   if ($('updateStatusLine') && !$('updateStatusLine').dataset.checked) {
     $('updateStatusLine').textContent = L.updateIdle;
@@ -1269,16 +1284,23 @@ function bindEvents() {
     }
   });
 
+  let lastUpdateCheck = null;
   if ($('btnCheckUpdate')) {
     $('btnCheckUpdate').addEventListener('click', async () => {
       const L = t();
       const btn = $('btnCheckUpdate');
-      const statusLine = $('updateStatusLine');
+      const applyBtn = $('btnApplyGitUpdate');
       const dlBtn = $('btnOpenRelease');
+      const statusLine = $('updateStatusLine');
+      const commitBadge = $('gitCommitBadge');
+      const commitsBox = $('updateCommitsBox');
       btn.disabled = true;
+      if (applyBtn) applyBtn.classList.add('hidden');
+      if (commitsBox) commitsBox.classList.add('hidden');
       if (statusLine) statusLine.textContent = L.updateChecking;
       try {
         const res = await api('/api/update-check');
+        lastUpdateCheck = res;
         if (statusLine) statusLine.dataset.checked = '1';
         if (!res.ok) {
           if (statusLine) statusLine.textContent = L.updateFailed(res.error || 'network error');
@@ -1286,7 +1308,33 @@ function bindEvents() {
           return;
         }
         if ($('appVersionBadge')) $('appVersionBadge').textContent = `v${res.current_version}`;
-        if (res.has_update) {
+        if (commitBadge && res.git_available && res.local_commit) {
+          commitBadge.textContent = `${res.branch || 'main'}@${res.local_commit}`;
+          commitBadge.classList.remove('hidden');
+        }
+        if (res.mode === 'git' && res.commits_behind > 0) {
+          if (commitsBox && Array.isArray(res.incoming_commits) && res.incoming_commits.length > 0) {
+            commitsBox.textContent = res.incoming_commits.join('\n');
+            commitsBox.classList.remove('hidden');
+          }
+          if (res.can_apply_git) {
+            if (statusLine) statusLine.textContent = L.updateGitAvailable(res.commits_behind, res.local_commit, res.remote_commit);
+            if (applyBtn) {
+              applyBtn.textContent = L.updateBtnApply;
+              applyBtn.classList.remove('hidden');
+            }
+            if (dlBtn) dlBtn.classList.add('hidden');
+            toast(L.updateGitAvailable(res.commits_behind, res.local_commit, res.remote_commit), 'ok');
+          } else {
+            if (statusLine) statusLine.textContent = L.updateGitBlocked(res.commits_behind, res.block_reason || 'blocked');
+            if (dlBtn) {
+              dlBtn.href = res.release_url;
+              dlBtn.textContent = L.updateBtnDownload;
+              dlBtn.classList.remove('hidden');
+            }
+            toast(L.updateGitBlocked(res.commits_behind, res.block_reason || 'blocked'), 'warn');
+          }
+        } else if (res.has_update) {
           if (statusLine) statusLine.textContent = L.updateAvailable(res.current_version, res.latest_version);
           if (dlBtn) {
             dlBtn.href = res.release_url;
@@ -1295,9 +1343,9 @@ function bindEvents() {
           }
           toast(L.updateAvailable(res.current_version, res.latest_version), 'ok');
         } else {
-          if (statusLine) statusLine.textContent = L.updateUpToDate(res.current_version);
+          if (statusLine) statusLine.textContent = L.updateUpToDate(res.current_version, res.local_commit);
           if (dlBtn) dlBtn.classList.add('hidden');
-          toast(L.updateUpToDate(res.current_version), 'ok');
+          toast(L.updateUpToDate(res.current_version, res.local_commit), 'ok');
         }
       } catch (error) {
         if (statusLine) statusLine.textContent = L.updateFailed(error.message);
@@ -1305,6 +1353,44 @@ function bindEvents() {
       } finally {
         btn.disabled = false;
       }
+    });
+  }
+
+  if ($('btnApplyGitUpdate')) {
+    $('btnApplyGitUpdate').addEventListener('click', () => {
+      const L = t();
+      const lines = (lastUpdateCheck?.incoming_commits || []).map((c) => `<li><code>${escapeHtml(c)}</code></li>`).join('');
+      openModal({
+        title: L.updateModalTitle,
+        bodyHtml: `
+          <div class="cc-banner neutral" style="margin-bottom:10px">
+            <div>将执行 <code>git pull --ff-only origin main</code>（严格快进，不覆盖未提交修改），并自动同步本机已安装的桌面插件（不触碰 <code>projects.json</code>）。</div>
+          </div>
+          ${lines ? `<ul class="cc-summary-list">${lines}</ul>` : ''}
+        `,
+        confirmLabel: L.updateModalConfirm,
+        onConfirm: async () => {
+          const statusLine = $('updateStatusLine');
+          const applyBtn = $('btnApplyGitUpdate');
+          if (statusLine) statusLine.textContent = L.updateApplying;
+          if (applyBtn) applyBtn.disabled = true;
+          try {
+            const res = await api('/api/update-apply', { method: 'POST', body: { syncBridge: true } });
+            const msg = L.updateApplied(res.before_commit, res.after_commit, res.synced_targets || []);
+            if (statusLine) statusLine.textContent = msg;
+            if (applyBtn) applyBtn.classList.add('hidden');
+            if ($('gitCommitBadge') && res.after_commit) $('gitCommitBadge').textContent = `main@${res.after_commit}`;
+            if ($('appVersionBadge') && res.new_version) $('appVersionBadge').textContent = `v${res.new_version}`;
+            if ($('updateCommitsBox')) $('updateCommitsBox').classList.add('hidden');
+            toast(msg, 'ok');
+          } catch (error) {
+            if (statusLine) statusLine.textContent = L.updateFailed(error.message);
+            toast(L.updateFailed(error.message), 'err');
+          } finally {
+            if (applyBtn) applyBtn.disabled = false;
+          }
+        },
+      });
     });
   }
 
