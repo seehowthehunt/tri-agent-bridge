@@ -85,6 +85,30 @@ export async function checkPolicyUiGithubUpdate({
       signal: typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(timeoutMs) : undefined,
     });
     if (!resp.ok) {
+      // Fallback for shared/VPN IPs hitting unauthenticated api.github.com 60/hr rate limit
+      const webResp = await fetchImpl(`${GITHUB_RELEASES_URL}/latest`, {
+        method: 'GET',
+        redirect: 'manual',
+        headers: { 'User-Agent': `tri-bridge-policy-ui/${currentVersion}` },
+        signal: typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(timeoutMs) : undefined,
+      });
+      const loc = webResp?.headers?.get?.('location') || webResp?.url || '';
+      const tagMatch = /\/releases\/tag\/([^/?#]+)/i.exec(loc);
+      if (tagMatch) {
+        const rawTag = decodeURIComponent(tagMatch[1]).trim();
+        const latestVersion = rawTag.replace(/^v/i, '');
+        const safeUrl = loc.startsWith(`https://github.com/${GITHUB_REPO}/`) ? loc : `${GITHUB_RELEASES_URL}/tag/${encodeURIComponent(rawTag)}`;
+        return {
+          ok: true,
+          current_version: currentVersion,
+          latest_version: latestVersion || currentVersion,
+          tag_name: rawTag || `v${currentVersion}`,
+          has_update: Boolean(latestVersion) && compareSemver(latestVersion, currentVersion) > 0,
+          release_url: safeUrl,
+          published_at: null,
+          release_name: rawTag || null,
+        };
+      }
       return {
         ok: false,
         current_version: currentVersion,

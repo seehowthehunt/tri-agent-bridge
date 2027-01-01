@@ -663,6 +663,34 @@ export async function checkGithubUpdate({
       signal: typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(timeoutMs) : undefined,
     });
     if (!resp.ok) {
+      // Fallback for shared/VPN IPs hitting unauthenticated api.github.com 60/hr rate limit
+      const webResp = await fetchImpl(`${GITHUB_RELEASES_URL}/latest`, {
+        method: 'GET',
+        redirect: 'manual',
+        headers: { 'User-Agent': `tri-agent-bridge/${currentVersion}` },
+        signal: typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(timeoutMs) : undefined,
+      });
+      const loc = webResp?.headers?.get?.('location') || webResp?.url || '';
+      const tagMatch = /\/releases\/tag\/([^/?#]+)/i.exec(loc);
+      if (tagMatch) {
+        const rawTag = decodeURIComponent(tagMatch[1]).trim();
+        const latestVersion = rawTag.replace(/^v/i, '');
+        const safeUrl = loc.startsWith(`https://github.com/${GITHUB_REPO}/`) ? loc : `${GITHUB_RELEASES_URL}/tag/${encodeURIComponent(rawTag)}`;
+        const hasUpdate = Boolean(latestVersion) && compareSemver(latestVersion, currentVersion) > 0;
+        return {
+          ok: true,
+          current_version: currentVersion,
+          latest_version: latestVersion || currentVersion,
+          tag_name: rawTag || `v${currentVersion}`,
+          has_update: hasUpdate,
+          release_url: safeUrl,
+          published_at: null,
+          assets: [],
+          how_to_update: hasUpdate
+            ? 'Run `git pull` in your tri-agent-bridge checkout (or download the latest release zip), verify tests, then re-run `node scripts/install.mjs --target all`.'
+            : 'Already up to date.',
+        };
+      }
       return {
         ok: false,
         current_version: currentVersion,
