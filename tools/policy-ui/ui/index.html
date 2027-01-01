@@ -208,9 +208,9 @@
         <!-- VIEW 4: AI POPUP CLI -->
         <section id="view-cli" class="cc-view">
           <div class="cc-ops-box" style="margin-bottom:14px">
-            <div id="cliBoxTitle" class="cc-card-title">三端 AI 原生弹窗改组（零额外 MCP、零后台常驻）</div>
+            <div id="cliBoxTitle" class="cc-card-title">多端 AI 原生弹窗改组（零额外 MCP、零后台常驻）</div>
             <div id="cliBoxSub" class="cc-card-sub" style="white-space:normal;margin-top:4px">
-              GPT（Codex）、Claude、Antigravity 在您的指挥下运行以下任意一行命令，屏幕正中会立刻弹出 Windows 授权确认框（代码层面拒绝 <code>--yes</code> / <code>--force</code>，默认焦点在「拒绝」），仅在您亲手点击「允许并生效」后才自动备份并原子写入 <code>projects.json</code>。
+              Antigravity、Codex、Grok Build、Claude 在您的指挥下运行以下任意一行命令，屏幕正中会立刻弹出 Windows 授权确认框（代码层面拒绝 <code>--yes</code> / <code>--force</code>，默认焦点在「拒绝」），仅在您亲手点击「允许并生效」后才自动备份并原子写入 <code>projects.json</code>。
             </div>
           </div>
 
@@ -232,6 +232,24 @@
 
         <!-- VIEW 5: BACKUPS -->
         <section id="view-backups" class="cc-view">
+          <div class="cc-ops-box" style="margin-bottom:14px">
+            <div class="cc-box-head" style="margin-bottom:6px;align-items:center">
+              <div>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  <span id="updateBoxTitle" class="cc-card-title">版本与 GitHub 更新检查</span>
+                  <span id="appVersionBadge" class="cc-pill">v1.2.0</span>
+                </div>
+                <div id="updateStatusLine" class="cc-card-sub" style="white-space:normal;margin-top:4px">
+                  仅在您主动点击时查询 GitHub Releases，不会静默覆盖本地文件。
+                </div>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center">
+                <a id="btnOpenRelease" class="cc-btn hidden" href="https://github.com/seehowthehunt/tri-agent-bridge/releases" target="_blank" rel="noopener noreferrer">前往下载</a>
+                <button id="btnCheckUpdate" class="cc-btn primary" type="button">检查更新</button>
+              </div>
+            </div>
+          </div>
+
           <div class="cc-ops-box" style="margin-bottom:14px">
             <div class="cc-box-head" style="margin-bottom:0">
               <div>

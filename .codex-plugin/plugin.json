@@ -1,5 +1,5 @@
 {
   "name": "tri-agent-bridge",
-  "version": "1.0.0",
-  "description": "Three-way desktop-to-desktop peer-to-peer MCP bridge for Codex, Claude, and Antigravity."
+  "version": "1.2.0",
+  "description": "Local desktop-to-desktop peer-to-peer MCP bridge for Antigravity, Codex, Grok Build, and Claude."
 }

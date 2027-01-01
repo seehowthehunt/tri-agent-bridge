@@ -672,7 +672,7 @@ function evaluatePairRelation(policy, a, b) {
       sameProjectAllowed: true,
       level: 'self',
       label: '同项目',
-      reason: '同一目录，允许三端消息及同项目读/交接',
+      reason: '同一目录，允许各端消息及同项目读/交接',
       groups: [],
     };
   }

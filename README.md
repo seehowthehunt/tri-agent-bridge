@@ -1,10 +1,10 @@
 # Tri-Agent Bridge
 
-**Local peer-to-peer messaging between Antigravity, Codex, and Claude desktop apps on Windows.**
+**Local peer-to-peer messaging between Antigravity, Codex, Grok Build, and Claude desktop apps on Windows.**
 
 English | [简体中文](./README.zh-CN.md)
 
-![version](https://img.shields.io/badge/version-1.1.0-blue) ![license](https://img.shields.io/badge/license-MIT-green) ![platform](https://img.shields.io/badge/platform-Windows-lightgrey) ![node](https://img.shields.io/badge/node-%3E%3D18.18-brightgreen)
+![version](https://img.shields.io/badge/version-1.2.0-blue) ![license](https://img.shields.io/badge/license-MIT-green) ![platform](https://img.shields.io/badge/platform-Windows-lightgrey) ![node](https://img.shields.io/badge/node-%3E%3D18.18-brightgreen)
 
 ---
 
@@ -16,6 +16,7 @@ Tri-Agent Bridge lets open AI coding sessions on the same Windows machine talk d
 |---|---|
 | **Antigravity Desktop** | ✅ |
 | **Codex Desktop / CLI** | ✅ |
+| **Grok Build Desktop** | ✅ |
 | **Claude Desktop (Code) / Claude Code CLI** | ✅ |
 
 Common workflows:
@@ -35,7 +36,7 @@ Highlights:
 
 - Windows 10 / 11 (x64)
 - Node.js **18.18 or later**
-- At least two of: Antigravity Desktop, Codex Desktop, Claude Desktop
+- At least two of: Antigravity Desktop, Codex Desktop, Grok Build Desktop, Claude Desktop
 - A read-only **project policy file** (`projects.json`) — see [Project Policy](#project-policy)
 
 ---
@@ -57,18 +58,19 @@ node --test "tests/*.test.mjs"
 # 2. Preview what the installer will change (modifies nothing)
 node scripts/install.mjs --target all --dry-run
 
-# 3. Install (replace "all" with antigravity, codex, or claude to install individually)
+# 3. Install (replace "all" with antigravity, codex, grok, or claude to install individually)
 node scripts/install.mjs --target all
 
-# 4. Run diagnostics
+# 4. Run diagnostics / check for newer GitHub Releases
 node scripts/install.mjs --doctor
+node scripts/install.mjs --check-update
 ```
 
 After installation:
-1. **Restart** Antigravity, Codex, and Claude Desktop.
+1. **Restart** Antigravity, Codex, Grok Build, and Claude Desktop.
 2. Open Antigravity's **Automations / Sidecars** panel and enable **"Tri-Agent Bridge Inbox"** once.
 
-The installer automatically backs up every config file before modifying it.
+The installer automatically backs up every config file before modifying it (and preserves existing hooks such as `.agent-guard` in `~/.cursor/hooks.json`).
 
 ---
 
@@ -105,8 +107,9 @@ The agent automatically calls the right MCP tool:
 
 | Tool | Purpose |
 |---|---|
-| `list_claude_sessions` / `list_codex_chats` / `list_antigravity_chats` | Discover reachable peer sessions |
-| `send_to_claude` / `send_to_codex` / `send_to_antigravity` | Send a 1-to-1 message to a specific session |
+| `list_claude_sessions` / `list_codex_chats` / `list_antigravity_chats` / `list_grok_chats` | Discover reachable peer sessions |
+| `send_to_claude` / `send_to_codex` / `send_to_antigravity` / `send_to_grok` | Send a 1-to-1 message to a specific session |
+| `check_grok_inbox` / `wait_grok_inbox` | Claim or wait for queued peer messages inside Grok Build |
 | `bridge_complete` / `bridge_wait_reply` | Tracked replies: recipient submits a final answer, sender collects it |
 | `bridge_status` / `bridge_doctor` | Inspect recent deliveries and diagnose setup issues |
 | `bridge_handoff` | Read/write structured handoff notes inside your current project |
@@ -149,6 +152,8 @@ This only allows pure messaging and discovery tools (`send_to_*`, `bridge_comple
 | 🙅 No permission bypasses | Never auto-clicks prompts, never changes host permission modes, and never bypasses Claude's inbound hold controls. |
 
 **Note on Antigravity caller attestation**: Because Antigravity does not currently pass a shared per-call session ID into MCP metadata, a `PreToolUse` hook registers a single-use, in-memory attestation in the local Sidecar (TTL: **120 seconds**). The 120-second window ensures the attestation does not expire while you read and click "Allow" on an interactive confirmation dialog (Antigravity runs `PreToolUse` before showing the prompt). Each entry is consumed once, bound to the exact tool name and arguments hash, verified against the host parent PID, and fails closed on multi-conversation collisions. If you want stricter isolation for Antigravity, set `TRI_BRIDGE_AGY_SAME_PROJECT_ONLY=1` to restrict Antigravity callers to same-project messaging only.
+
+**Note on Grok Build Desktop integration**: Grok Build Desktop (Cursor 3.x) connects via official `~/.cursor/mcp.json` (`--host grok`) and `~/.cursor/hooks.json` (`sessionStart`, `sessionEnd`, `beforeMCPExecution`, `stop`), with zero API keys and zero external dependencies. Outbound calls from Grok Build are attested per-call by `beforeMCPExecution` (120-second single-use TTL, fail-closed under active `projects.json` policy) and deliver directly into Antigravity, Codex, and Claude. Inbound messages via `send_to_grok` queue into a private ACL-hardened local inbox (`status: "queued"`): active or finishing Grok Build turns automatically receive and continue on queued messages via the `stop` hook (`followup_message`, bounded by `loop_count`), while idle Grok Build windows can claim them anytime via `check_grok_inbox` or `wait_grok_inbox`.
 
 **Advanced Codex ↔ Claude features**: Verified Codex Desktop and Claude Desktop pairs also support tracked replies (`observe_reply`, `bridge_complete`, `bridge_wait_reply`) and single-use session proposal tickets (`request_card`, `check_session_ticket`) with full compatibility with KeeVeeG 0.4.2 workflows.
 

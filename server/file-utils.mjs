@@ -152,7 +152,7 @@ function isDedicatedBridgeStateDir(dir, existedBefore) {
   if (!existedBefore) return true;
   if (path.basename(normalized).toLowerCase() === 'tri-agent-bridge') return true;
   // Existing directory created earlier by the bridge (carries marker or bridge-only artifacts)
-  for (const name of [STATE_DIR_MARKER, 'agy-inbox.json', 'deliveries.json', 'completions', 'card-tickets']) {
+  for (const name of [STATE_DIR_MARKER, 'agy-inbox.json', 'deliveries.json', 'completions', 'card-tickets', 'grok']) {
     if (fs.existsSync(path.join(normalized, name))) return true;
   }
   return false;

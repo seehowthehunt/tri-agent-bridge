@@ -1,10 +1,10 @@
 # Tri-Agent Bridge
 
-**让 Antigravity、Codex、Claude 三个桌面 AI 在你自己的电脑上直接互相发消息。**
+**让 Antigravity、Codex、Grok Build、Claude 四个桌面 AI 在你自己的电脑上直接互相发消息。**
 
 [English](./README.md) | 简体中文
 
-![version](https://img.shields.io/badge/version-1.1.0-blue) ![license](https://img.shields.io/badge/license-MIT-green) ![platform](https://img.shields.io/badge/platform-Windows-lightgrey) ![node](https://img.shields.io/badge/node-%3E%3D18.18-brightgreen)
+![version](https://img.shields.io/badge/version-1.2.0-blue) ![license](https://img.shields.io/badge/license-MIT-green) ![platform](https://img.shields.io/badge/platform-Windows-lightgrey) ![node](https://img.shields.io/badge/node-%3E%3D18.18-brightgreen)
 
 ---
 
@@ -16,6 +16,7 @@
 |---|---|
 | **Antigravity Desktop** | ✅ |
 | **Codex Desktop / CLI** | ✅ |
+| **Grok Build Desktop** | ✅ |
 | **Claude Desktop（Code）/ Claude Code CLI** | ✅ |
 
 典型用法：
@@ -35,7 +36,7 @@
 
 - Windows 10 / 11（x64）
 - Node.js **18.18 或更高版本**
-- 至少安装其中两个应用：Antigravity Desktop、Codex Desktop、Claude Desktop
+- 至少安装其中两个应用：Antigravity Desktop、Codex Desktop、Grok Build Desktop、Claude Desktop
 - 一份只读的**项目授权文件** `projects.json`（见下方“项目授权”）
 
 ---
@@ -57,18 +58,19 @@ node --test "tests/*.test.mjs"
 # 2. 预览安装会改哪些文件（不会真的修改）
 node scripts/install.mjs --target all --dry-run
 
-# 3. 正式安装（也可以把 all 换成 antigravity / codex / claude 单独装）
+# 3. 正式安装（也可以把 all 换成 antigravity / codex / grok / claude 单独装）
 node scripts/install.mjs --target all
 
-# 4. 自检
+# 4. 自检 / 检查 GitHub 最新版本
 node scripts/install.mjs --doctor
+node scripts/install.mjs --check-update
 ```
 
 安装完成后：
-1. **重启** Antigravity、Codex、Claude 三个应用
+1. **重启** Antigravity、Codex、Grok Build、Claude 应用
 2. 在 Antigravity 的 **Automations / Sidecars** 面板里启用一次 **"Tri-Agent Bridge Inbox"**
 
-安装脚本每改一个配置文件都会先自动备份。
+安装脚本每改一个配置文件都会先自动备份（在 `~/.cursor/hooks.json` 中会无损保留 `.agent-guard` 等已有 hooks）。
 
 ---
 
@@ -105,8 +107,9 @@ AI 会自己调用对应的工具。常用工具：
 
 | 工具 | 作用 |
 |---|---|
-| `list_claude_sessions` / `list_codex_chats` / `list_antigravity_chats` | 列出可以联系的会话 |
-| `send_to_claude` / `send_to_codex` / `send_to_antigravity` | 给指定会话发消息 |
+| `list_claude_sessions` / `list_codex_chats` / `list_antigravity_chats` / `list_grok_chats` | 列出可以联系的会话 |
+| `send_to_claude` / `send_to_codex` / `send_to_antigravity` / `send_to_grok` | 给指定会话发消息 |
+| `check_grok_inbox` / `wait_grok_inbox` | 在 Grok Build 中查收或等待本会话的未读来信 |
 | `bridge_complete` / `bridge_wait_reply` | 跟踪回复：对方登记正式答复，发送方取回 |
 | `bridge_status` / `bridge_doctor` | 查看发送记录、诊断配置问题 |
 | `bridge_handoff` | 在当前项目里读写交接文档 |
@@ -149,6 +152,8 @@ node scripts/install.mjs --revoke-bridge-messaging --project "<你的项目目�
 | 🙅 不碰权限设置 | 不会自动点确认框，不改权限模式，不绕过 Claude 对消息的拦截 |
 
 **关于 Antigravity 的身份核实**：Antigravity 目前不会把“这次调用来自哪个会话”直接传进 MCP 元数据，所以插件通过调用前钩子（`PreToolUse`）在本地 Sidecar 内存里登记一次性的会话证明（有效期 **120 秒**）。设成 120 秒是为了给你留出阅读并点击“允许”的时间（Antigravity 会先运行钩子，再弹出权限确认框）。每条登记仅消费一次、绑定精确的工具名与参数哈希、校验宿主父进程 PID，且在多会话同时竞争相同调用时自动拒绝。如果你希望更严格，可以设 `TRI_BRIDGE_AGY_SAME_PROJECT_ONLY=1`，让 Antigravity 只能给同一个项目发消息。
+
+**关于 Grok Build Desktop 的接入机制**：Grok Build Desktop（基于 Cursor 3.x）通过官方 `~/.cursor/mcp.json`（`--host grok`）与 `~/.cursor/hooks.json`（`sessionStart`、`sessionEnd`、`beforeMCPExecution`、`stop`）零依赖免 Key 接入。Grok Build 发出消息时由 `beforeMCPExecution` 登记一次性 120 秒凭证并直达对端窗口；其他端发往 Grok Build 的消息（`send_to_grok`）经 `projects.json` 校验后写入私有本地信箱（`status: "queued"`），若 Grok 正在运行或刚结束一轮，由 `stop` hook 通过 `followup_message` 自动续跑签收（带 `loop_count` 上限保护），空闲窗口也可随时调用 `check_grok_inbox` / `wait_grok_inbox` 签收。
 
 **高级功能**：身份经系统原生核实的 Codex Desktop 和 Claude Desktop 之间，还支持“跟踪回复”和“一次性建会话票据”（由 Codex 申请，Claude 提议新会话，你点一下才启动），完整兼容 KeeVeeG 0.4.2 工作流。
 

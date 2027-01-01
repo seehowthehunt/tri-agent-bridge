@@ -26,7 +26,7 @@ export const PROJECT_POLICY_ENV = 'CODEX_CLAUDE_BRIDGE_PROJECT_POLICY';
 export const TRI_POLICY_ENV = 'TRI_BRIDGE_PROJECT_POLICY';
 export const ALLOW_OPEN_ENV = 'TRI_BRIDGE_ALLOW_OPEN';
 
-const VALID_DIRECTIONS = new Set(['to_claude', 'to_codex', 'to_antigravity', 'same_project']);
+const VALID_DIRECTIONS = new Set(['to_claude', 'to_codex', 'to_antigravity', 'to_grok', 'same_project']);
 
 const MAX_FINGERPRINT_FILE = 64 * 1024;
 const MAX_CONFIG_FILE = 1024 * 1024;

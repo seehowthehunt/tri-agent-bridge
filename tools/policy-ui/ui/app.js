@@ -8,7 +8,7 @@ const I18N = {
       groups: { title: '跨项目互通组', sub: '同项目默认互通 · 跨项目按组放行' },
       matrix: { title: '连通总览', sub: '实时推演任意两个目录的通信权限' },
       workspace: { title: '工作区与黑名单', sub: '放行总工作区目录或管理最高优先级禁止列表' },
-      cli: { title: 'AI 弹窗命令', sub: '三端 AI 无需额外 MCP，一行命令触发原生确认弹窗' },
+      cli: { title: 'AI 弹窗命令', sub: '多端 AI 无需额外 MCP，一行命令触发原生确认弹窗' },
       backups: { title: '备份与回滚', sub: '每次写入自动存档，随时预览差异并一键回滚' },
     },
     navSecCross: '跨项目互联',
@@ -31,8 +31,8 @@ const I18N = {
     addDraft: '加入草稿',
     grantsHeading: '已放行目录 (grants)',
     deniesHeading: '禁止黑名单 (denies · 最高优先级拦截)',
-    cliBoxTitle: '三端 AI 原生弹窗改组（零额外 MCP、零后台常驻）',
-    cliBoxSub: 'GPT（Codex）、Claude、Antigravity 在您的指挥下运行以下任意一行命令，屏幕正中会立刻弹出 Windows 授权确认框（拒绝 --yes / --force，默认焦点在「拒绝」），仅在您亲手点击「允许并生效」后才自动备份并原子写入 projects.json。',
+    cliBoxTitle: '多端 AI 原生弹窗改组（零额外 MCP、零后台常驻）',
+    cliBoxSub: 'Antigravity、Codex、Grok Build、Claude 在您的指挥下运行以下任意一行命令，屏幕正中会立刻弹出 Windows 授权确认框（拒绝 --yes / --force，默认焦点在「拒绝」），仅在您亲手点击「允许并生效」后才自动备份并原子写入 projects.json。',
     cliTermTitle: 'CLI 调用示例（Windows PowerShell / CMD）',
     copyAll: '复制全部命令',
     policyPathTitle: '当前策略文件路径',
@@ -42,7 +42,7 @@ const I18N = {
     close: '关闭',
     cancel: '取消',
     kpiGroupsTitle: '跨项目互通组',
-    kpiGroupsSub: '组内不同目录可三端互发',
+    kpiGroupsSub: '组内不同目录可多端互发',
     kpiPairsTitle: '生效互通对',
     kpiPairsSub: '当前可跨项目通信的项目对',
     kpiHealthTitle: '目录绑定状态',
@@ -68,7 +68,7 @@ const I18N = {
     connBlock: (l) => `不可互通 · ${l}`,
     connHealthyPill: '目录正常 · 同项目默认互通',
     connPeersTitle: (n) => `可跨项目互通的目录 (${n})`,
-    connNoPeers: '当前未与任何其他目录跨项目互通（完全隔离，仅限同项目内三端协作）。',
+    connNoPeers: '当前未与任何其他目录跨项目互通（完全隔离，仅限同项目内多端协作）。',
     connSameRepoTitle: '同 Git 仓库（Worktree 自动同项目互通）',
     connSameRepoBadge: '同仓库',
     rebindOneClick: '一键重绑',
@@ -100,6 +100,14 @@ const I18N = {
     bsBtnTakeover: '接管到 bridge-settings.json',
     bsSavedOn: '已开启跨端建会话请求，并保存到 bridge-settings.json',
     bsSavedOff: '已关闭跨端建会话请求，并保存到 bridge-settings.json',
+    updateBoxTitle: '版本与 GitHub 更新检查',
+    updateIdle: '仅在您主动点击时查询 GitHub Releases，不会静默覆盖本地文件。',
+    updateChecking: '正在查询 GitHub 最新 Release...',
+    updateUpToDate: (v) => `当前已是最新版本（v${v}）。`,
+    updateAvailable: (cur, latest) => `发现新版本 v${latest}（当前 v${cur}），点击右侧前往 GitHub Releases 下载更新。`,
+    updateFailed: (msg) => `检查更新失败：${msg}`,
+    updateBtnCheck: '检查更新',
+    updateBtnDownload: '前往下载',
   },
   en: {
     docTitle: 'Tri-Bridge Policy · Cross-Project Manager',
@@ -131,7 +139,7 @@ const I18N = {
     grantsHeading: 'Authorized Directories (grants)',
     deniesHeading: 'Deny List (denies · highest priority)',
     cliBoxTitle: 'AI Native Confirmation Popup CLI (Zero Extra MCP, Zero Tray)',
-    cliBoxSub: 'Antigravity, Claude, and Codex can run a 1-line command to request a group update. A TopMost Windows dialog always appears (no --yes/--force bypass; Reject focused by default) and writes projects.json only after you click Allow.',
+    cliBoxSub: 'Antigravity, Codex, Grok Build, and Claude can run a 1-line command to request a group update. A TopMost Windows dialog always appears (no --yes/--force bypass; Reject focused by default) and writes projects.json only after you click Allow.',
     cliTermTitle: 'CLI Examples (Windows PowerShell / CMD)',
     copyAll: 'Copy Commands',
     policyPathTitle: 'Active Policy File Path',
@@ -199,6 +207,14 @@ const I18N = {
     bsBtnTakeover: 'Take Over to bridge-settings.json',
     bsSavedOn: 'Enabled session start requests in bridge-settings.json',
     bsSavedOff: 'Disabled session start requests in bridge-settings.json',
+    updateBoxTitle: 'Version & GitHub Updates',
+    updateIdle: 'Checks GitHub Releases only when clicked; never silently overwrites local files.',
+    updateChecking: 'Checking GitHub Releases...',
+    updateUpToDate: (v) => `You are up to date (v${v}).`,
+    updateAvailable: (cur, latest) => `New release v${latest} available (current v${cur}). Click Open Releases to download.`,
+    updateFailed: (msg) => `Update check failed: ${msg}`,
+    updateBtnCheck: 'Check Updates',
+    updateBtnDownload: 'Open Releases',
   },
 };
 
@@ -315,6 +331,12 @@ function applyLanguage(lang) {
   $('backupBoxTitle').textContent = L.backupBoxTitle;
   $('backupBoxSub').textContent = L.backupBoxSub;
   $('btnRefreshBackups').textContent = L.refreshList;
+  if ($('updateBoxTitle')) $('updateBoxTitle').textContent = L.updateBoxTitle;
+  if ($('btnCheckUpdate')) $('btnCheckUpdate').textContent = L.updateBtnCheck;
+  if ($('btnOpenRelease')) $('btnOpenRelease').textContent = L.updateBtnDownload;
+  if ($('updateStatusLine') && !$('updateStatusLine').dataset.checked) {
+    $('updateStatusLine').textContent = L.updateIdle;
+  }
   $('btnCloseModal').textContent = L.close;
   switchView(state.activeView);
   if (state.draftPolicy) renderAll();
@@ -887,8 +909,8 @@ function renderCliView() {
     '# 1. 新建跨项目互通组（强制弹 Windows 居中确认窗，点「允许并生效」写入）',
     `"${exe}" group-add "E:\\项目A" "E:\\项目B" --from codex --reason "联调接口"`,
     '',
-    '# 2. 将新文件夹加入已有互通组 #1',
-    `"${exe}" group-add "E:\\项目C" --group 1 --from claude`,
+    '# 2. 将新文件夹加入已有互通组 #1（支持 antigravity / codex / grok / claude）',
+    `"${exe}" group-add "E:\\项目C" --group 1 --from grok --reason "接入 Grok Build"`,
     '',
     '# 3. 从互通组 #1 移出文件夹 / 删除组',
     `"${exe}" group-remove "E:\\项目B" --group 1`,
@@ -1246,6 +1268,45 @@ function bindEvents() {
       toast('复制失败，请手动选中复制', 'warn');
     }
   });
+
+  if ($('btnCheckUpdate')) {
+    $('btnCheckUpdate').addEventListener('click', async () => {
+      const L = t();
+      const btn = $('btnCheckUpdate');
+      const statusLine = $('updateStatusLine');
+      const dlBtn = $('btnOpenRelease');
+      btn.disabled = true;
+      if (statusLine) statusLine.textContent = L.updateChecking;
+      try {
+        const res = await api('/api/update-check');
+        if (statusLine) statusLine.dataset.checked = '1';
+        if (!res.ok) {
+          if (statusLine) statusLine.textContent = L.updateFailed(res.error || 'network error');
+          toast(L.updateFailed(res.error || 'network error'), 'warn');
+          return;
+        }
+        if ($('appVersionBadge')) $('appVersionBadge').textContent = `v${res.current_version}`;
+        if (res.has_update) {
+          if (statusLine) statusLine.textContent = L.updateAvailable(res.current_version, res.latest_version);
+          if (dlBtn) {
+            dlBtn.href = res.release_url;
+            dlBtn.textContent = L.updateBtnDownload;
+            dlBtn.classList.remove('hidden');
+          }
+          toast(L.updateAvailable(res.current_version, res.latest_version), 'ok');
+        } else {
+          if (statusLine) statusLine.textContent = L.updateUpToDate(res.current_version);
+          if (dlBtn) dlBtn.classList.add('hidden');
+          toast(L.updateUpToDate(res.current_version), 'ok');
+        }
+      } catch (error) {
+        if (statusLine) statusLine.textContent = L.updateFailed(error.message);
+        toast(L.updateFailed(error.message), 'err');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
 
   $('btnCloseModal').addEventListener('click', closeModal);
   $('modalBackdrop').addEventListener('click', (e) => {

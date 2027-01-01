@@ -3,7 +3,7 @@
     "enabled": true,
     "PreToolUse": [
       {
-        "matcher": "^(call_mcp_tool|send_to_(claude|codex|antigravity)|list_(claude_sessions|codex_chats|antigravity_chats)|read_(claude_session|codex_chat|antigravity_chat)|bridge_(status|doctor|policy|handoff|card_probe|prepare_tracked_send|complete|wait_reply)|request_card|check_session_ticket|mcp__tri-agent-bridge.*)$",
+        "matcher": "^(call_mcp_tool|send_to_(claude|codex|antigravity|grok)|list_(claude_sessions|codex_chats|antigravity_chats|grok_chats)|(check|wait)_grok_inbox|read_(claude_session|codex_chat|antigravity_chat)|bridge_(status|doctor|policy|handoff|card_probe|prepare_tracked_send|complete|wait_reply)|request_card|check_session_ticket|mcp__tri-agent-bridge.*)$",
         "hooks": [
           {
             "type": "command",

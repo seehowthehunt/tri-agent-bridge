@@ -29,6 +29,94 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const UI_DIR = path.resolve(__dirname, '..', 'ui');
 const COOKIE_NAME = 'tbpm_session';
 const MAX_BODY_BYTES = 512 * 1024;
+const GITHUB_REPO = 'seehowthehunt/tri-agent-bridge';
+const GITHUB_RELEASES_URL = `https://github.com/${GITHUB_REPO}/releases`;
+const GITHUB_LATEST_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
+
+function readLocalAppVersion(appRoot) {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(appRoot, 'package.json'), 'utf8'));
+    if (typeof pkg?.version === 'string' && pkg.version.trim()) return pkg.version.trim();
+  } catch {
+    // ignore
+  }
+  return '1.2.0';
+}
+
+export function compareSemver(a, b) {
+  const parse = (v) =>
+    String(v || '')
+      .trim()
+      .replace(/^v/i, '')
+      .split('-')[0]
+      .split('.')
+      .map((n) => Number.parseInt(n, 10) || 0);
+  const pa = parse(a);
+  const pb = parse(b);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i++) {
+    const da = pa[i] || 0;
+    const db = pb[i] || 0;
+    if (da > db) return 1;
+    if (da < db) return -1;
+  }
+  return 0;
+}
+
+export async function checkPolicyUiGithubUpdate({
+  currentVersion = '1.2.0',
+  fetchImpl = globalThis.fetch,
+  timeoutMs = 5000,
+} = {}) {
+  if (typeof fetchImpl !== 'function') {
+    return {
+      ok: false,
+      current_version: currentVersion,
+      release_url: GITHUB_RELEASES_URL,
+      error: 'Fetch API is unavailable in this Node runtime.',
+    };
+  }
+  try {
+    const resp = await fetchImpl(GITHUB_LATEST_API, {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': `tri-bridge-policy-ui/${currentVersion}`,
+      },
+      signal: typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(timeoutMs) : undefined,
+    });
+    if (!resp.ok) {
+      return {
+        ok: false,
+        current_version: currentVersion,
+        release_url: GITHUB_RELEASES_URL,
+        error: `GitHub API returned HTTP ${resp.status}`,
+      };
+    }
+    const data = await resp.json();
+    const rawTag = typeof data?.tag_name === 'string' ? data.tag_name.trim() : '';
+    const latestVersion = rawTag.replace(/^v/i, '');
+    const rawUrl = typeof data?.html_url === 'string' ? data.html_url.trim() : '';
+    const safeUrl = rawUrl.startsWith(`https://github.com/${GITHUB_REPO}/`) ? rawUrl : GITHUB_RELEASES_URL;
+    const hasUpdate = Boolean(latestVersion) && compareSemver(latestVersion, currentVersion) > 0;
+    return {
+      ok: true,
+      current_version: currentVersion,
+      latest_version: latestVersion || currentVersion,
+      tag_name: rawTag || `v${currentVersion}`,
+      has_update: hasUpdate,
+      release_url: safeUrl,
+      published_at: typeof data?.published_at === 'string' ? data.published_at : null,
+      release_name: typeof data?.name === 'string' ? data.name.trim() : rawTag || null,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      current_version: currentVersion,
+      release_url: GITHUB_RELEASES_URL,
+      error: err?.message || 'Unable to reach GitHub Releases API',
+    };
+  }
+}
 
 const STATIC_FILES = new Map([
   ['/', { file: 'index.html', mime: 'text/html; charset=utf-8' }],
@@ -147,12 +235,14 @@ export function createPolicyUiServer(options = {}) {
     legacyConfigFile: options.legacyCardConfigFile,
   });
   const folderPicker = options.folderPicker || pickNativeFolder;
+  const fetchImpl = options.fetchImpl || globalThis.fetch;
 
   const launchToken = options.launchToken || crypto.randomBytes(32).toString('base64url');
   const sessionToken = crypto.randomBytes(32).toString('base64url');
   const csrfToken = crypto.randomBytes(32).toString('base64url');
   const uiDir = options.uiDir || UI_DIR;
   const appRoot = path.resolve(__dirname, '..');
+  const appVersion = options.appVersion || readLocalAppVersion(appRoot);
   const autoExitOnDisconnect = Boolean(options.autoExitOnDisconnect);
   const startupGraceMs = Number.isFinite(options.startupGraceMs) ? options.startupGraceMs : 60000;
   const disconnectGraceMs = Number.isFinite(options.disconnectGraceMs) ? options.disconnectGraceMs : 1500;
@@ -287,6 +377,8 @@ export function createPolicyUiServer(options = {}) {
         const current = store.readCurrent();
         sendJson(res, 200, {
           csrfToken,
+          appVersion,
+          repoUrl: GITHUB_RELEASES_URL,
           policyFile: resolved.file,
           policySource: resolved.source,
           bridgeSettingsFile: bridgeSettingsStore.settingsFile,
@@ -299,6 +391,12 @@ export function createPolicyUiServer(options = {}) {
           serverPid: process.pid,
           platform: process.platform,
         });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/update-check') {
+        const result = await checkPolicyUiGithubUpdate({ currentVersion: appVersion, fetchImpl });
+        sendJson(res, 200, result);
         return;
       }
 

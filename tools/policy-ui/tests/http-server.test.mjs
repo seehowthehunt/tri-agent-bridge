@@ -317,3 +317,40 @@ test('HTTP Server: /api/bridge-settings manages auto_start_cards independently o
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('HTTP Server: /api/update-check compares semver safely and validates GitHub release URL', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tbpm-upd-'));
+  const app = createPolicyUiServer({
+    policyFile: path.join(root, 'projects.json'),
+    backupDir: path.join(root, 'backups'),
+    appVersion: '1.2.0',
+    fetchImpl: async () => ({
+      ok: true,
+      json: async () => ({
+        tag_name: 'v1.2.5',
+        name: 'v1.2.5',
+        html_url: 'https://github.com/seehowthehunt/tri-agent-bridge/releases/tag/v1.2.5',
+        published_at: '2027-01-05T00:00:00Z',
+      }),
+    }),
+  });
+  const info = await app.listen(0);
+  try {
+    const authRes = await rawRequest({ port: info.port, urlPath: `/auth?token=${app.launchToken}` });
+    const cookieHeader = authRes.headers['set-cookie'][0].split(';')[0];
+
+    const sessRes = await rawRequest({ port: info.port, urlPath: '/api/session', headers: { Cookie: cookieHeader } });
+    assert.equal(sessRes.status, 200);
+    assert.equal(sessRes.json.appVersion, '1.2.0');
+
+    const upd = await rawRequest({ port: info.port, urlPath: '/api/update-check', headers: { Cookie: cookieHeader } });
+    assert.equal(upd.status, 200);
+    assert.equal(upd.json.ok, true);
+    assert.equal(upd.json.has_update, true);
+    assert.equal(upd.json.latest_version, '1.2.5');
+    assert.equal(upd.json.release_url, 'https://github.com/seehowthehunt/tri-agent-bridge/releases/tag/v1.2.5');
+  } finally {
+    await app.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
