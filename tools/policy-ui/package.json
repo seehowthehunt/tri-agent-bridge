@@ -1,6 +1,6 @@
 {
   "name": "tri-bridge-policy-ui",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "type": "module",
   "description": "Zero-dependency local cross-project policy manager and native confirmation popup CLI for tri-agent-bridge (KeeVeeG 0.4.2 v2 compatible).",

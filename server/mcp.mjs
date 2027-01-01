@@ -639,7 +639,7 @@ export function createTriBridgeServer(options = {}) {
 
   const server = new StdioMcpServer({
     name: 'tri-agent-bridge',
-    version: '1.2.0',
+    version: '1.2.1',
     instructions:
       `Local desktop-to-desktop peer-to-peer bridge (host=${hostRole}) connecting Antigravity Desktop, Codex Desktop/CLI, Grok Build Desktop, and Claude Desktop Code/CLI. Compatible with KeeVeeG 0.4.2 projects.json policy, native session tickets (request_card / check_session_ticket), Grok Build local inbox + hooks (list_grok_chats / send_to_grok / check_grok_inbox / wait_grok_inbox), and tracked replies (observe_reply / bridge_complete / bridge_wait_reply).\n\n` +
       COLLABORATION_POLICY_TEXT,

@@ -423,6 +423,26 @@ test('sender-evidence: permits non-first-turn mid-turn compaction with identical
       { type: 'event_msg', payload: { type: 'thread_settings_applied', thread_id: tid, thread_settings: refreshSettings } },
     ]);
     assert.throws(checkEvidence, (err) => err?.code === 'SENDER_MODE_UNVERIFIED' && err?.reason === 'turn_inactive');
+
+    // 9. Oversized (> 256 KiB, spanning 1 MiB read chunks) compacted & response_item lines -> VERIFIED cleanly
+    const hugeBlob = 'x'.repeat(1_200_000);
+    writeRollout([
+      { type: 'event_msg', payload: { type: 'task_complete', turn_id: prevTurnId } },
+      { type: 'event_msg', payload: { type: 'task_started', turn_id: currTurnId } },
+      { type: 'turn_context', payload: { turn_id: currTurnId, ...fullSettings } },
+      { timestamp: '2027-01-01T16:24:32.658Z', ordinal: 192958, type: 'compacted', payload: { message: '', blob: hugeBlob } },
+      { timestamp: '2027-01-01T16:24:33.000Z', ordinal: 192959, type: 'response_item', payload: { output: hugeBlob } },
+      { type: 'turn_context', payload: { turn_id: currTurnId, ...fullSettings } },
+      { type: 'event_msg', payload: { type: 'thread_settings_applied', thread_id: tid, thread_settings: refreshSettings } },
+    ]);
+    assert.equal(checkEvidence().mode, 'prompting');
+
+    // 10. Negative: Oversized (> 256 KiB) turn_context or non-JSON line -> FAILS CLOSED (record_unreadable)
+    writeRollout([
+      { type: 'event_msg', payload: { type: 'task_started', turn_id: currTurnId } },
+      { type: 'turn_context', payload: { turn_id: currTurnId, ...fullSettings, padding: 'z'.repeat(300_000) } },
+    ]);
+    assert.throws(checkEvidence, (err) => err?.code === 'SENDER_MODE_UNVERIFIED' && err?.reason === 'record_unreadable');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

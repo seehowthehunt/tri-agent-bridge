@@ -17,10 +17,27 @@ const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f
 export const DESKTOP_ORIGINATORS = Object.freeze(['Codex Desktop', 'codex_work_desktop']);
 export const DESKTOP_SOURCES = Object.freeze(['exec', 'vscode']);
 const MAX_HEADER = 128 * 1024;
-const READ_BLOCK = 256 * 1024;
-const MAX_SCAN_BYTES = 64 * 1024 * 1024;
-const MAX_SCAN_MS = 2000;
+const READ_BLOCK = 1024 * 1024;
+const DEFAULT_MAX_SCAN_BYTES = 1024 * 1024 * 1024; // 1 GiB (handles marathon turns with many 15 MiB compacted records)
+const MIN_SCAN_BYTES = 64 * 1024 * 1024;
+const MAX_CONFIGURED_SCAN_BYTES = 4 * 1024 * 1024 * 1024;
+const MAX_PARSE_LINE_BYTES = 256 * 1024;
+const MAX_SCAN_MS = 8000;
 const DAY = 24 * 60 * 60 * 1000;
+const SKIPPABLE_OVERSIZED_LINE_RE =
+  /^\{\s*(?:"[a-zA-Z0-9_]+"\s*:\s*(?:"[^"\\]*"|\d+|true|false|null)\s*,\s*){0,4}"type"\s*:\s*"(compacted|response_item|token_usage_record)"\s*,/;
+
+function resolveMaxScanBytes(env = process.env, overrideBytes = null) {
+  if (Number.isFinite(overrideBytes) && overrideBytes > 0) return Math.trunc(overrideBytes);
+  const rawMb = env?.TRI_BRIDGE_CODEX_MAX_SCAN_MB;
+  if (rawMb !== undefined && rawMb !== '') {
+    const mb = Number(rawMb);
+    if (Number.isFinite(mb) && mb > 0) {
+      return Math.max(MIN_SCAN_BYTES, Math.min(MAX_CONFIGURED_SCAN_BYTES, Math.trunc(mb * 1024 * 1024)));
+    }
+  }
+  return DEFAULT_MAX_SCAN_BYTES;
+}
 
 const refuse = (message) => Object.assign(new Error(`${message} No message was sent.`), { code: 'SENDER_MODE_UNVERIFIED' });
 const evidenceRefusal = (reason, message) => Object.assign(refuse(message), { reason });
@@ -86,20 +103,99 @@ function readAt(fd, length, position) {
   return bytes.subarray(0, offset);
 }
 
-function* tailRecords(fd, size, firstRecord) {
+function* tailRecords(fd, size, firstRecord, { maxScanBytes = DEFAULT_MAX_SCAN_BYTES, maxScanMs = MAX_SCAN_MS } = {}) {
   if (!size || readAt(fd, 1, size - 1)[0] !== 10) {
     throw evidenceRefusal('record_incomplete', 'The Codex task record is incomplete.');
   }
   let cursor = size - 1;
-  const floor = Math.max(firstRecord, cursor - MAX_SCAN_BYTES);
-  const deadline = performance.now() + MAX_SCAN_MS;
+  const floor = Math.max(firstRecord, cursor - maxScanBytes);
+  const deadline = performance.now() + maxScanMs;
   let parts = [];
   let length = 0;
+  let oversized = false;
+  let oversizedLastNonWs = 0;
+  let oversizedNextHead = Buffer.alloc(0);
 
-  const parse = (prefix) => {
-    const bytes = parts.length ? Buffer.concat([prefix, ...parts.reverse()], prefix.length + length) : prefix;
+  const findLastNonWsByte = (buf) => {
+    for (let k = buf.length - 1; k >= 0; k--) {
+      const b = buf[k];
+      if (b !== 32 && b !== 9 && b !== 13) return b;
+    }
+    return 0;
+  };
+
+  const resetLine = () => {
     parts = [];
     length = 0;
+    oversized = false;
+    oversizedLastNonWs = 0;
+    oversizedNextHead = Buffer.alloc(0);
+  };
+
+  const appendTailPart = (slice) => {
+    if (!slice.length) return;
+    if (!oversized && length + slice.length <= MAX_PARSE_LINE_BYTES) {
+      parts.push(slice);
+      length += slice.length;
+      return;
+    }
+    // Line exceeds MAX_PARSE_LINE_BYTES (e.g. a 15 MiB `compacted` or tool-output line):
+    // drop middle payload bytes to avoid multi-MB allocations & V8 JSON.parse overhead,
+    // retaining only the trailing non-whitespace byte and the earliest 512 bytes seen so far
+    // so chunk-boundary splits right inside the JSON header still validate cleanly.
+    if (!oversized) {
+      for (const p of parts) {
+        const b = findLastNonWsByte(p);
+        if (b) {
+          oversizedLastNonWs = b;
+          break;
+        }
+      }
+      const prevHead = parts.length ? Buffer.concat(parts.reverse(), length).subarray(0, 512) : Buffer.alloc(0);
+      parts = [];
+      oversized = true;
+      oversizedNextHead = Buffer.concat([slice.subarray(0, Math.min(slice.length, 512)), prevHead]).subarray(0, 512);
+    } else {
+      oversizedNextHead = Buffer.concat([slice.subarray(0, Math.min(slice.length, 512)), oversizedNextHead]).subarray(0, 512);
+    }
+    if (!oversizedLastNonWs) {
+      oversizedLastNonWs = findLastNonWsByte(slice);
+    }
+    length += slice.length;
+  };
+
+  const parse = (prefix) => {
+    const totalLen = prefix.length + length;
+    if (oversized || totalLen > MAX_PARSE_LINE_BYTES) {
+      const lastByte = oversized
+        ? oversizedLastNonWs || findLastNonWsByte(prefix)
+        : (() => {
+            for (const p of parts) {
+              const b = findLastNonWsByte(p);
+              if (b) return b;
+            }
+            return findLastNonWsByte(prefix);
+          })();
+      let headBuf = prefix.subarray(0, Math.min(prefix.length, 512));
+      if (headBuf.length < 512) {
+        const tailHead = oversized
+          ? oversizedNextHead
+          : parts.length
+            ? Buffer.concat(parts.reverse(), length).subarray(0, 512)
+            : Buffer.alloc(0);
+        headBuf = Buffer.concat([headBuf, tailHead]).subarray(0, 512);
+      }
+      const headText = headBuf.toString('utf8');
+      resetLine();
+      const m = lastByte === 125 ? SKIPPABLE_OVERSIZED_LINE_RE.exec(headText) : null;
+      if (!m) {
+        throw evidenceRefusal('record_unreadable', 'The Codex task record has an unreadable or oversized lifecycle line.');
+      }
+      return { type: m[1], payload: null };
+    }
+
+    const bytes = parts.length ? Buffer.concat([prefix, ...parts.reverse()], totalLen) : prefix;
+    resetLine();
     try {
       const row = JSON.parse(bytes.toString('utf8'));
       if (!row || typeof row !== 'object' || Array.isArray(row)) throw new Error('Invalid record');
@@ -125,15 +221,18 @@ function* tailRecords(fd, size, firstRecord) {
       right = i;
     }
     if (right) {
-      parts.push(bytes.subarray(0, right));
-      length += right;
+      appendTailPart(bytes.subarray(0, right));
     }
     cursor = start;
   }
   if (cursor > firstRecord) {
-    throw evidenceRefusal('scan_budget_exceeded', 'The Codex current-turn evidence scan reached its 64 MiB limit.');
+    const limitMb = Math.round(maxScanBytes / (1024 * 1024));
+    throw evidenceRefusal(
+      'scan_budget_exceeded',
+      `The Codex current-turn evidence scan reached its ${limitMb} MiB limit.`,
+    );
   }
-  if (parts.length) yield parse(Buffer.alloc(0));
+  if (parts.length || oversized) yield parse(Buffer.alloc(0));
 }
 
 const securityKeys = ['cwd', 'approval_policy', 'approvals_reviewer', 'permission_profile'];
@@ -145,7 +244,7 @@ function firstTurnSettingsAgree(settings, context) {
   return securityKeys.every((key) => shared.includes(key)) && shared.every((key) => isDeepStrictEqual(settings[key], context[key]));
 }
 
-function currentTurn(fd, size, firstRecord, threadId) {
+function currentTurn(fd, size, firstRecord, threadId, scanOptions = {}) {
   let context;
   let hasContext = false;
   let pendingSettings = null;
@@ -154,7 +253,7 @@ function currentTurn(fd, size, firstRecord, threadId) {
   let contextsAgree = true;
   let started = null;
 
-  for (const { type, payload: q } of tailRecords(fd, size, firstRecord)) {
+  for (const { type, payload: q } of tailRecords(fd, size, firstRecord, scanOptions)) {
     if (started) {
       if (type === 'event_msg' && q?.type === 'thread_settings_applied') {
         if (q.thread_id !== threadId || !isDeepStrictEqual(q.thread_settings, refreshSettings)) {
@@ -263,6 +362,7 @@ function readRecordMode({
   locatedDesktop = false,
   originators = DESKTOP_ORIGINATORS,
   sources = DESKTOP_SOURCES,
+  maxScanBytes = null,
 }) {
   let turn = metadata?.['x-codex-turn-metadata'];
   if (typeof turn === 'string') {
@@ -336,7 +436,9 @@ function readRecordMode({
     if (!(locatedDesktop && p.source === 'vscode') && !samePath(p.cwd, projectCwd)) {
       throw refuse('The original Codex task project does not match the expected project.');
     }
-    const { active, context, ended } = currentTurn(fd, size, end + 1, threadId);
+    const { active, context, ended } = currentTurn(fd, size, end + 1, threadId, {
+      maxScanBytes: resolveMaxScanBytes(env, maxScanBytes),
+    });
     const after = fs.fstatSync(fd, { bigint: true });
     let now;
     try {

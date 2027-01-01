@@ -4,7 +4,7 @@
 
 English | [简体中文](./README.zh-CN.md)
 
-![version](https://img.shields.io/badge/version-1.2.0-blue) ![license](https://img.shields.io/badge/license-MIT-green) ![platform](https://img.shields.io/badge/platform-Windows-lightgrey) ![node](https://img.shields.io/badge/node-%3E%3D18.18-brightgreen)
+![version](https://img.shields.io/badge/version-1.2.1-blue) ![license](https://img.shields.io/badge/license-MIT-green) ![platform](https://img.shields.io/badge/platform-Windows-lightgrey) ![node](https://img.shields.io/badge/node-%3E%3D18.18-brightgreen)
 
 ---
 
